@@ -161,6 +161,11 @@ export const getRoutes = (): RouteConfig[] => {
       title: "Speech to Text"
     },
     {
+      path: "/ocr",
+      element: <OcrPage />,
+      condition: true,
+    },
+    {
       path: "/api-info/:modelId",
       element: <ApiPage />,
       condition: true,
