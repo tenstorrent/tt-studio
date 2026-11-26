@@ -24,11 +24,9 @@ import {
   autoPlacementFor,
   cardGroupFor,
   deployabilityReason,
-  fullBoardSlots,
   minDevicesFor,
   placementFor,
   profileForDevices,
-  type ModelPlacement,
 } from "@/src/utils/deviceFit";
 import { DeviceChip } from "@/src/vesper/components/device-tag";
 import { ModelLogo } from "@/src/vesper/components/model-logo";
@@ -39,58 +37,14 @@ import { describeDeployError, useDeployModel } from "../hooks/use-deploy-model";
 import {
   buildAutoDeployRequest,
   getModelTags,
+  getTierOptions,
   LARGE_WEIGHTS_MODELS,
+  minDeployableDevices,
+  type Tier,
+  type TierOption,
 } from "../utils";
 
-type Tier = "single" | "pair" | "card" | "board";
-
-interface TierOption {
-  tier: Tier;
-  label: string;
-  /** Device groups a deployment of this tier can be placed on */
-  groups: number[][];
-}
-
 const BASE_MODEL = "__base_model__";
-
-/** The device configurations a model can be deployed in on this board. */
-function getTierOptions(
-  placement: ModelPlacement,
-  totalSlots: number
-): TierOption[] {
-  const board = fullBoardSlots(totalSlots);
-  const devices = (n: number) => `${n} ${n === 1 ? "device" : "devices"}`;
-  const options: TierOption[] = [];
-  if (placement.allowsSingle) {
-    options.push({
-      tier: "single",
-      label: "Single device",
-      groups: Array.from({ length: totalSlots }, (_, i) => [i]),
-    });
-  }
-  if (placement.pairGroups?.length) {
-    options.push({
-      tier: "pair",
-      label: `One card (${devices(placement.pairGroups[0].length)})`,
-      groups: placement.pairGroups,
-    });
-  }
-  if (placement.cardGroups.length > 0) {
-    options.push({
-      tier: "card",
-      label: `One card (${devices(placement.cardGroups[0].length)})`,
-      groups: placement.cardGroups,
-    });
-  }
-  if (placement.allowsFullBoard || placement.defaultsFullBoard) {
-    options.push({
-      tier: "board",
-      label: `Full board (${devices(board.length)})`,
-      groups: [board],
-    });
-  }
-  return options;
-}
 
 function tierForDevices(
   options: TierOption[],
@@ -192,7 +146,8 @@ export function DeployModel({ model }: { model: CatalogModel }) {
   const [checkpoint, setCheckpoint] = useState(BASE_MODEL);
 
   const requiredDevices =
-    tierOption?.groups[0]?.length ?? minDevicesFor(model, totalSlots);
+    tierOption?.groups[0]?.length ??
+    minDeployableDevices(model, chipStatus?.board_type, totalSlots);
   const blockedReason = !chipStatus
     ? null
     : selectedDevices.length === 0 || !auto

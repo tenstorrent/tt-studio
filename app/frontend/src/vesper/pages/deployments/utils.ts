@@ -9,6 +9,7 @@ import {
   minDevicesFor,
   placementFor,
   profileForDevices,
+  type ModelPlacement,
 } from "@/src/utils/deviceFit";
 import type { DeployRequest } from "./hooks/use-deploy-model";
 import type { CatalogCardTag } from "./components/catalog-card";
@@ -62,12 +63,86 @@ export function getCompatibleModels(catalog: CatalogModel[]) {
     );
 }
 
+export type Tier = "single" | "pair" | "card" | "board";
+
+export interface TierOption {
+  tier: Tier;
+  label: string;
+  /** Device groups a deployment of this tier can be placed on */
+  groups: number[][];
+}
+
+/**
+ * The device configurations a model can be deployed in on this board, as the
+ * deploy panel offers them.
+ */
+export function getTierOptions(
+  placement: ModelPlacement,
+  totalSlots: number
+): TierOption[] {
+  const board = fullBoardSlots(totalSlots);
+  const devices = (n: number) => `${n} ${n === 1 ? "device" : "devices"}`;
+  const options: TierOption[] = [];
+  if (placement.allowsSingle) {
+    options.push({
+      tier: "single",
+      label: "Single device",
+      groups: Array.from({ length: totalSlots }, (_, i) => [i]),
+    });
+  }
+  if (placement.pairGroups?.length) {
+    options.push({
+      tier: "pair",
+      label: `One card (${devices(placement.pairGroups[0].length)})`,
+      groups: placement.pairGroups,
+    });
+  }
+  if (placement.cardGroups.length > 0) {
+    options.push({
+      tier: "card",
+      label: `One card (${devices(placement.cardGroups[0].length)})`,
+      groups: placement.cardGroups,
+    });
+  }
+  if (placement.allowsFullBoard || placement.defaultsFullBoard) {
+    options.push({
+      tier: "board",
+      label: `Full board (${devices(board.length)})`,
+      groups: [board],
+    });
+  }
+  return options;
+}
+
+/**
+ * The fewest devices a model can be deployed on here: its smallest
+ * configuration in the deploy panel. This follows the board's placement rules
+ * (a model that only runs on a P300 card pair or the whole board can't take
+ * one device, even when the catalog says it needs one chip).
+ */
+export function minDeployableDevices(
+  model: CatalogModel,
+  boardType: string | undefined,
+  totalSlots: number
+): number {
+  const placement = placementFor(model, boardType, totalSlots);
+  const sizes = getTierOptions(placement, totalSlots)
+    .map((option) => option.groups[0]?.length ?? 0)
+    .filter((size) => size > 0);
+  return sizes.length > 0
+    ? Math.min(...sizes)
+    : Math.min(
+        minDevicesFor(model, totalSlots),
+        fullBoardSlots(totalSlots).length
+      );
+}
+
 export interface Deployability {
   /** Whether a deploy could be placed on the free devices right now */
   fits: boolean;
   /** Why it can't be, when it can't */
   reason: string | null;
-  /** Devices the model needs at minimum */
+  /** Devices the model needs at minimum on this board */
   devices: number;
 }
 
@@ -77,8 +152,11 @@ export function getDeployability(
   chipStatus: ChipStatus | null
 ): Deployability {
   const totalSlots = chipStatus?.total_slots ?? 4;
-  const boardSize = fullBoardSlots(totalSlots).length;
-  const devices = Math.min(minDevicesFor(model, totalSlots), boardSize);
+  const devices = minDeployableDevices(
+    model,
+    chipStatus?.board_type,
+    totalSlots
+  );
   if (!chipStatus) return { fits: true, reason: null, devices };
   const placement = placementFor(model, chipStatus.board_type, totalSlots);
   const fits =
