@@ -17,6 +17,11 @@ import type {
   DemoLink,
 } from "@/src/vesper/types";
 import { getDemoIcon } from "@/src/vesper/utils/models";
+import type { DeployBlocker } from "../deploy-blockers";
+import {
+  DeployBlockerList,
+  type DeployBlockerActions,
+} from "./deploy-blocker-list";
 import { DeploymentStatus } from "./deployment-card";
 
 const CARD_BORDER: Record<DeploymentState, string> = {
@@ -97,17 +102,27 @@ export function ProgressPanel({
   );
 }
 
-/** The red panel shown when a download or deployment fails. */
+/**
+ * The red panel shown when a download or deployment fails. When a running
+ * container caused the failure, a redeploy would fail the same way, so the
+ * ways to clear it are offered instead.
+ */
 export function FailurePanel({
   item,
+  blockers,
+  blockerActions,
   onRetry,
   onDismiss,
 }: {
   item: DeploymentItem;
+  /** Containers a redeploy would run into again */
+  blockers: DeployBlocker[];
+  blockerActions: DeployBlockerActions;
   onRetry(): void;
   onDismiss(): void;
 }) {
   const paused = !!useModelActionsPaused();
+  const blocked = blockers.length > 0;
   return (
     <div className="flex flex-col gap-vesper-4 p-vesper-4 rounded-vesper-1 border border-vesper-border-error-subtle bg-vesper-background-error-subtle">
       <ProgressBar size="sm" value={0} aria-label="Progress" />
@@ -119,17 +134,20 @@ export function FailurePanel({
           {item.errorMessage}
         </Typography>
       )}
+      <DeployBlockerList blockers={blockers} actions={blockerActions} />
       <div className="flex items-center gap-vesper-3">
-        <Button
-          type="button"
-          size="xs"
-          variant="contrast"
-          iconLeft={<Reset />}
-          disabled={paused}
-          onClick={onRetry}
-        >
-          {item.state === "download-failed" ? "Retry" : "Redeploy"}
-        </Button>
+        {!blocked && (
+          <Button
+            type="button"
+            size="xs"
+            variant="contrast"
+            iconLeft={<Reset />}
+            disabled={paused}
+            onClick={onRetry}
+          >
+            {item.state === "download-failed" ? "Retry" : "Redeploy"}
+          </Button>
+        )}
         <Button type="button" size="xs" variant="ghost" onClick={onDismiss}>
           Dismiss
         </Button>
@@ -225,6 +243,8 @@ export function AvailableDemos({
 export function DeploymentDetail({
   item,
   demos,
+  blockers,
+  blockerActions,
   onCancel,
   onRetry,
   onDismiss,
@@ -234,6 +254,9 @@ export function DeploymentDetail({
 }: {
   item: DeploymentItem;
   demos: DemoLink[];
+  /** Containers that made the deploy fail, and would again */
+  blockers: DeployBlocker[];
+  blockerActions: DeployBlockerActions;
   onCancel(): void;
   onRetry(): void;
   onDismiss(): void;
@@ -286,7 +309,13 @@ export function DeploymentDetail({
 
         {inFlight && <ProgressPanel item={item} />}
         {failed && (
-          <FailurePanel item={item} onRetry={onRetry} onDismiss={onDismiss} />
+          <FailurePanel
+            item={item}
+            blockers={blockers}
+            blockerActions={blockerActions}
+            onRetry={onRetry}
+            onDismiss={onDismiss}
+          />
         )}
         {item.state === "error" && item.errorMessage && (
           <Typography

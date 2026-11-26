@@ -103,6 +103,7 @@ export function DeviceNumbers({
 export function DeploymentCard({
   item,
   selected,
+  blocked = false,
   menuItems,
   onSelect,
   onCancel,
@@ -112,6 +113,11 @@ export function DeploymentCard({
 }: {
   item: DeploymentItem;
   selected: boolean;
+  /**
+   * A running container made the deploy fail and would again, so instead of
+   * redeploying, the card leads to the ways of clearing it
+   */
+  blocked?: boolean;
   menuItems: MenuItemProps[];
   onSelect(): void;
   onCancel(): void;
@@ -209,16 +215,28 @@ export function DeploymentCard({
       </div>
       {failed && (
         <div className="relative z-10 grid grid-cols-2 gap-vesper-2 px-vesper-3 py-vesper-3 border-t border-vesper-border-tertiary">
-          <Button
-            type="button"
-            size="xs"
-            variant="contrast"
-            className="w-full"
-            disabled={paused}
-            onClick={onRetry}
-          >
-            {item.state === "download-failed" ? "Retry" : "Redeploy"}
-          </Button>
+          {blocked ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="contrast"
+              className="w-full"
+              onClick={onSelect}
+            >
+              Resolve
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              size="xs"
+              variant="contrast"
+              className="w-full"
+              disabled={paused}
+              onClick={onRetry}
+            >
+              {item.state === "download-failed" ? "Retry" : "Redeploy"}
+            </Button>
+          )}
           <Button
             type="button"
             size="xs"

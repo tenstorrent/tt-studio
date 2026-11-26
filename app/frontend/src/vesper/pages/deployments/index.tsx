@@ -56,6 +56,13 @@ import { DeploymentsPanel } from "./components/deployments-panel";
 import { SolutionDetail } from "./components/solution-detail";
 import { StopDeploymentModal } from "./components/stop-deployment-modal";
 import { StopSolutionModal } from "./components/stop-solution-modal";
+import type { DeployBlockerActions } from "./components/deploy-blocker-list";
+import {
+  findDeployBlockers,
+  markContainerStopped,
+  useStoppedContainers,
+  type DeployBlocker,
+} from "./deploy-blockers";
 import { useAutoDeploy } from "./hooks/use-auto-deploy";
 import { describeDeployError, useDeployModel } from "./hooks/use-deploy-model";
 import { SOLUTION_KEY_PREFIX, useSolutionGroups } from "./solution-groups";
@@ -110,6 +117,33 @@ export default function DeploymentsPage() {
   // deploying and stopping are paused during a board reset or a Docker
   // control outage; this says why, or is null
   const paused = useModelActionsPaused();
+
+  // Running containers that made a deploy fail (e.g. one already holding the
+  // name it would take) and would make a redeploy fail the same way
+  const stoppedContainers = useStoppedContainers();
+  const blockersFor = useCallback(
+    (item: DeploymentItem): DeployBlocker[] =>
+      item.members
+        ? item.members.flatMap((member) =>
+            findDeployBlockers(member, chipStatus, items, stoppedContainers)
+          )
+        : findDeployBlockers(item, chipStatus, items, stoppedContainers),
+    [chipStatus, items, stoppedContainers]
+  );
+  const blockerActions = useMemo<DeployBlockerActions>(
+    () => ({
+      isRegisterable,
+      onStop: (blocker) =>
+        setStoppingExternal({
+          name: blocker.name,
+          deviceIds: blocker.deviceIds,
+        }),
+      onRegister: () => navigate(REGISTER_MODEL_PATH),
+      onViewDeployment: (deployment) =>
+        setSearchParams({ deployment: deployment.key }),
+    }),
+    [isRegisterable, navigate, setSearchParams]
+  );
 
   const tab: CatalogTab =
     searchParams.get("tab") === "solutions" ? "solutions" : "models";
@@ -314,6 +348,11 @@ export default function DeploymentsPage() {
 
   const retry = useCallback(
     (item: DeploymentItem) => {
+      // it would only fail the same way; show the ways to clear it instead
+      if (blockersFor(item).length > 0) {
+        select(item);
+        return;
+      }
       if (item.members) {
         // just the members that failed
         void redeployMembers(
@@ -327,7 +366,7 @@ export default function DeploymentsPage() {
       dismiss(item);
       void redeploy(item);
     },
-    [dismiss, redeploy, redeployMembers]
+    [blockersFor, select, dismiss, redeploy, redeployMembers]
   );
 
   const openLogs = useCallback((item: DeploymentItem) => {
@@ -493,6 +532,8 @@ export default function DeploymentsPage() {
         {isLoading ? null : selected?.members ? (
           <SolutionDetail
             item={selected}
+            blockersFor={blockersFor}
+            blockerActions={blockerActions}
             onCancel={() => cancel(selected)}
             onStop={() => setStoppingSolution(selected)}
             onOpenLogs={openLogs}
@@ -501,6 +542,8 @@ export default function DeploymentsPage() {
           <DeploymentDetail
             item={selected}
             demos={getDemosForModelType(selected.modelType)}
+            blockers={blockersFor(selected)}
+            blockerActions={blockerActions}
             onCancel={() => cancel(selected)}
             onRetry={() => retry(selected)}
             onDismiss={() => dismissItem(selected)}
@@ -564,6 +607,7 @@ export default function DeploymentsPage() {
         loading={isLoading}
         chipStatus={chipStatus}
         selectedKey={selected?.key ?? null}
+        isBlocked={(item) => blockersFor(item).length > 0}
         menuItemsFor={menuItemsFor}
         externalMenuItemsFor={externalMenuItemsFor}
         onSelect={select}
@@ -603,6 +647,7 @@ export default function DeploymentsPage() {
       <StopExternalContainerModal
         target={stoppingExternal}
         onClose={() => setStoppingExternal(null)}
+        onStopped={(target) => markContainerStopped(target.name)}
       />
       <StopSolutionModal
         item={stoppingSolution}

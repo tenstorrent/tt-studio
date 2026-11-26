@@ -17,6 +17,7 @@ export function DeploymentsPanel({
   loading,
   chipStatus,
   selectedKey,
+  isBlocked,
   menuItemsFor,
   externalMenuItemsFor,
   onSelect,
@@ -33,6 +34,8 @@ export function DeploymentsPanel({
   loading: boolean;
   chipStatus: ChipStatus | null;
   selectedKey: string | null;
+  /** Whether a failed deploy would fail again because of a running container */
+  isBlocked(item: DeploymentItem): boolean;
   menuItemsFor(item: DeploymentItem): MenuItemProps[];
   externalMenuItemsFor(occupant: ExternalOccupant): MenuItemProps[];
   onSelect(item: DeploymentItem): void;
@@ -97,6 +100,7 @@ export function DeploymentsPanel({
               <DeploymentCard
                 item={item}
                 selected={item.key === selectedKey}
+                blocked={isBlocked(item)}
                 menuItems={menuItemsFor(item)}
                 onSelect={() => onSelect(item)}
                 onCancel={() => onCancel(item)}

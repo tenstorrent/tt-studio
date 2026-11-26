@@ -15,6 +15,11 @@ import {
   VOICE_AGENT_DEMO,
 } from "@/src/vesper/utils/models";
 import { STATE_LABEL } from "../constants";
+import type { DeployBlocker } from "../deploy-blockers";
+import {
+  DeployBlockerList,
+  type DeployBlockerActions,
+} from "./deploy-blocker-list";
 import { DeploymentStatus } from "./deployment-card";
 import {
   AvailableDemos,
@@ -25,11 +30,16 @@ import {
 /** The combined detail view of a solution's deployments. */
 export function SolutionDetail({
   item,
+  blockersFor,
+  blockerActions,
   onCancel,
   onStop,
   onOpenLogs,
 }: {
   item: DeploymentItem;
+  /** Containers that made a member's deploy fail, and would again */
+  blockersFor(member: DeploymentItem): DeployBlocker[];
+  blockerActions: DeployBlockerActions;
   onCancel(): void;
   onStop(): void;
   onOpenLogs(member: DeploymentItem): void;
@@ -117,6 +127,10 @@ export function SolutionDetail({
                     {member.errorMessage}
                   </Typography>
                 )}
+                <DeployBlockerList
+                  blockers={blockersFor(member)}
+                  actions={blockerActions}
+                />
               </div>
             )
           )}
