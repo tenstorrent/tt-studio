@@ -7,6 +7,7 @@ import type { ChipStatus } from "@/src/types/chipStatus";
 import type { DeploymentItem } from "@/src/vesper/types";
 import { useChipStatus } from "./use-chip-status";
 import { useDeployments } from "./use-deployments";
+import { useDeviceResets } from "./use-device-resets";
 import { externalOccupantOf } from "./use-external-occupants";
 
 export type DeviceStatus =
@@ -77,17 +78,38 @@ function cardBoardType(boardType: string) {
  * device's status derived from the deployments running on it.
  */
 export function useHardware() {
-  const { deviceState, loading, error, refresh } = useDeviceState();
+  const { deviceState, lastKnownDevices, loading, error, refresh } =
+    useDeviceState();
   const {
     chipStatus,
     isLoading: chipStatusLoading,
     refetch: refetchChipStatus,
   } = useChipStatus();
   const { items, isLoading: deploymentsLoading } = useDeployments();
+  const resets = useDeviceResets();
+
+  // A reset reads no devices until it finishes. Keep the ones last seen on
+  // screen through it, without their (now stale) telemetry.
+  const boardResetting = deviceState?.state === "RESETTING";
+  const chips = useMemo(() => {
+    const current = deviceState?.devices ?? [];
+    if (current.length > 0 || !boardResetting) return current;
+    return lastKnownDevices;
+  }, [deviceState, boardResetting, lastKnownDevices]);
+  const telemetryLive = (deviceState?.devices ?? []).length > 0;
 
   const cards = useMemo<HardwareCard[]>(() => {
-    const chips = deviceState?.devices ?? [];
     if (chips.length === 0) return [];
+
+    // the chips being reset: every one for a board reset, else those of the
+    // slots being reset
+    const resettingChips = new Set(
+      resets.board
+        ? chips.map((c) => c.index)
+        : resets.slots.flatMap((slot) =>
+            chipsForSlot(slot, chipStatus, chips.length)
+          )
+    );
 
     // which deployment owns each chip
     const deploymentByChip = new Map<number, DeploymentItem>();
@@ -116,7 +138,7 @@ export function useHardware() {
       const slot = slotForChip(index, chipStatus, chips.length);
       const deployment = deploymentByChip.get(index);
       let status: DeviceStatus = "idle";
-      if (boardState === "RESETTING") status = "resetting";
+      if (resettingChips.has(index)) status = "resetting";
       else if (boardState === "BAD_STATE") status = "error";
       else if (deployment?.state === "active") status = "busy";
       else if (deployment?.state === "error") status = "error";
@@ -125,9 +147,9 @@ export function useHardware() {
       return {
         index,
         boardType: chip?.board_type ?? "unknown",
-        temperature: chip?.temperature ?? null,
-        power: chip?.power ?? null,
-        voltage: chip?.voltage ?? null,
+        temperature: telemetryLive ? (chip?.temperature ?? null) : null,
+        power: telemetryLive ? (chip?.power ?? null) : null,
+        voltage: telemetryLive ? (chip?.voltage ?? null) : null,
         status,
         deployment,
         externalOccupant: deployment
@@ -157,19 +179,21 @@ export function useHardware() {
         devices,
       };
     });
-  }, [deviceState, chipStatus, items]);
+  }, [deviceState, chips, telemetryLive, resets, chipStatus, items]);
 
   // Which chips share a card, and which deployment runs on each, come from
   // chip status and the deployment list. Drawn before both are in, a card's
   // devices show apart and idle, then deploying, before settling, so keep
   // detecting until they are. With no chips there's nothing to wait for.
-  const hasChips = (deviceState?.devices ?? []).length > 0;
+  const hasChips = chips.length > 0;
   const isDetecting =
     (loading && !deviceState) ||
     (hasChips && (chipStatusLoading || deploymentsLoading));
 
   return {
     cards,
+    /** What's being reset right now, if anything */
+    resets,
     boardName: deviceState?.board_name ?? null,
     boardState: deviceState?.state ?? null,
     resetSuggested: deviceState?.reset_suggested ?? false,

@@ -331,7 +331,8 @@ const STREAM_TIMEOUT_MS = 300_000; // 5 min — comfortably above the worst-case
 export const consumeSSE = (
   url: string,
   onLog?: (line: string) => void,
-  onStep?: (step: string) => void,
+  // deviceIds: the devices a reset step covers, when the backend says
+  onStep?: (step: string, deviceIds?: number[]) => void,
 ): Promise<SSEResult> =>
   new Promise((resolve, reject) => {
     const es = new EventSource(url, { withCredentials: true });
@@ -347,14 +348,25 @@ export const consumeSSE = (
     };
 
     es.onmessage = (event) => {
-      let data: { type?: string; step?: string; status?: string; message?: string };
+      let data: {
+        type?: string;
+        step?: string;
+        status?: string;
+        message?: string;
+        device_ids?: unknown;
+      };
       try {
         data = JSON.parse(event.data);
       } catch {
         return;
       }
       if (data.type === "step" && data.step) {
-        onStep?.(data.step);
+        onStep?.(
+          data.step,
+          Array.isArray(data.device_ids)
+            ? data.device_ids.map(Number).filter(Number.isFinite)
+            : undefined,
+        );
       } else if (data.type === "log" && data.message) {
         output += `${data.message}\n`;
         onLog?.(data.message);
@@ -395,6 +407,8 @@ export interface ResetAllStatus {
   error: string | null;
   deleted: string[];
   remaining: string[];
+  /** When the job last wrote progress (absent while no job has run) */
+  updated_at?: string;
 }
 
 /**

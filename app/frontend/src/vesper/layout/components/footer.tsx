@@ -146,17 +146,14 @@ function SystemResourcesInfo() {
 
   const device = useDeviceState();
 
-  const devices = device.deviceState?.devices ?? [];
-  const avgTemperature =
-    devices.length > 0
-      ? Math.round(
-          (devices.reduce((sum, d) => sum + (d.temperature ?? 0), 0) /
-            devices.length) *
-            10
-        ) / 10
-      : 0;
-
-  const hardwareTemp = `${avgTemperature.toFixed(1)}°C`;
+  // no reading (e.g. during a reset, or with no board) shows as a dash, not 0
+  const temperatures = (device.deviceState?.devices ?? [])
+    .map((d) => d.temperature)
+    .filter((t): t is number => typeof t === "number" && Number.isFinite(t));
+  const hardwareTemp =
+    temperatures.length > 0
+      ? `${(temperatures.reduce((sum, t) => sum + t, 0) / temperatures.length).toFixed(1)}°C`
+      : "---";
 
   return (
     <div className="flex items-center gap-vesper-3">

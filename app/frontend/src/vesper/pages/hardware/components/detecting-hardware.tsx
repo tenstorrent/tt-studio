@@ -56,14 +56,15 @@ export function DetectingHardware() {
 }
 
 /**
- * Shown while a board or device reset is running. The backend reports no
- * devices until the reset finishes, so this replaces the cards entirely.
+ * Shown while a reset runs and no devices have been read yet (e.g. the page was
+ * opened mid-reset): the backend reports none until the reset finishes, so
+ * there are no cards to keep on screen.
  */
-export function ResettingHardware() {
+export function ResettingHardware({ description }: { description: string }) {
   return (
     <HardwareProgress
       label="Resetting hardware"
-      description="A board reset is in progress. This takes about a minute or two; your devices will reappear here once it finishes."
+      description={`${description} Your devices will appear here once it finishes.`}
     />
   );
 }

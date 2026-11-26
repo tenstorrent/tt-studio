@@ -20,6 +20,7 @@ import {
   CHIP_STATUS_QUERY_KEY,
   useChipStatus,
 } from "@/src/vesper/hooks/use-chip-status";
+import { beginDeviceReset } from "@/src/vesper/hooks/use-device-resets";
 import { useModelActionsPaused } from "@/src/vesper/hooks/use-model-actions-paused";
 import type { DeploymentItem } from "@/src/vesper/types";
 import { formatDeviceLabel } from "@/src/vesper/utils/models";
@@ -155,6 +156,16 @@ export function StopDeploymentModal({
     resetDeviceIdsForStop(ownDevices, chipStatus) ??
     ownDevices;
   const cardSiblings = devicesToReset.filter((id) => !ownDevices.includes(id));
+
+  // while the stop resets its devices, tell every view which ones those are
+  const resettingKey =
+    running && deleteStream.step === "resetting"
+      ? devicesToReset.join(",")
+      : null;
+  useEffect(() => {
+    if (!resettingKey) return;
+    return beginDeviceReset(resettingKey.split(",").map(Number));
+  }, [resettingKey]);
 
   return (
     <ControlledModal

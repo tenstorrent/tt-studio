@@ -24,6 +24,7 @@ import { ControlledModal } from "@/src/vesper/components/controlled-modal";
 import { useDeployments } from "@/src/vesper/hooks/use-deployments";
 import { chipsForSlot } from "@/src/vesper/hooks/use-hardware";
 import { useChipStatus } from "@/src/vesper/hooks/use-chip-status";
+import { useDeviceResets } from "@/src/vesper/hooks/use-device-resets";
 import { externalOccupantOf } from "@/src/vesper/hooks/use-external-occupants";
 import { useDeviceState } from "@/src/hooks/useDeviceState";
 import {
@@ -51,14 +52,16 @@ interface ResetUnit {
  * one unit (so a multi-device model is never half reset), and every remaining
  * slot is its own unit.
  */
-function useResetUnits(): ResetUnit[] {
+function useResetUnits(): { units: ResetUnit[]; prefix: string } {
   const { chipStatus } = useChipStatus();
-  const { deviceState } = useDeviceState();
+  const { deviceState, lastKnownDevices } = useDeviceState();
   const { items } = useDeployments();
 
   return useMemo(() => {
     const totalSlots = chipStatus?.total_slots ?? 0;
-    const chips = deviceState?.devices ?? [];
+    // a reset reads no devices until it finishes; keep the labels steady
+    const current = deviceState?.devices ?? [];
+    const chips = current.length > 0 ? current : lastKnownDevices;
     const prefix = totalSlots < chips.length ? "C" : "D";
     const boardTypeForSlots = (slots: number[]) => {
       const chip = chips.find((c) =>
@@ -111,14 +114,19 @@ function useResetUnits(): ResetUnit[] {
         });
       }
     }
-    return units;
-  }, [chipStatus, deviceState, items]);
+    return { units, prefix };
+  }, [chipStatus, deviceState, lastKnownDevices, items]);
 }
 
 function unitStatus(
   unit: ResetUnit,
-  progress: ResetProgress
+  progress: ResetProgress,
+  /** Whether a reset started elsewhere (e.g. a model's stop) covers it */
+  resettingElsewhere: boolean
 ): { state: StatusIndicatorState; label: string; animated?: boolean } {
+  if (progress.step === "idle" && resettingElsewhere) {
+    return { state: "progress", label: "Resetting", animated: true };
+  }
   switch (progress.step) {
     case "stopping":
       return { state: "progress", label: "Stopping", animated: true };
@@ -171,15 +179,17 @@ function ResetOutput({ output, failed }: { output: string; failed?: boolean }) {
 function ResetUnitCard({
   unit,
   progress,
+  resettingElsewhere,
   disabled,
   onReset,
 }: {
   unit: ResetUnit;
   progress: ResetProgress;
+  resettingElsewhere: boolean;
   disabled: boolean;
   onReset(): void;
 }) {
-  const status = unitStatus(unit, progress);
+  const status = unitStatus(unit, progress, resettingElsewhere);
   const failed = unit.deployment?.state === "error";
   return (
     <div
@@ -281,9 +291,11 @@ export function ResetHardwareModal({
   /** Called with the slots that were reset, once a reset succeeds */
   onResetFinished?(slots: number[]): void;
 }) {
-  const units = useResetUnits();
+  const { units, prefix } = useResetUnits();
   const reset = useHardwareReset();
   const boardResetting = useIsResetting();
+  // what's being reset, wherever it was started from
+  const resets = useDeviceResets();
   // a model's stop resets its devices as its last step; let it finish first
   const { isDeleteInFlight: stopInFlight } = useModels();
   const [confirming, setConfirming] = useState<ResetUnit | "all" | null>(null);
@@ -302,12 +314,25 @@ export function ResetHardwareModal({
   const boardState = deviceState?.state;
   // with no device to reset, tt-smi has nothing to act on
   const noDevice = boardState === "NOT_PRESENT";
-  const busy = reset.isRunning || boardResetting || stopInFlight || noDevice;
+  const busy =
+    reset.isRunning ||
+    boardResetting ||
+    resets.active ||
+    stopInFlight ||
+    noDevice;
+  // what a reset started elsewhere covers, in a sentence
+  const resettingLabel = resets.board
+    ? "A board reset is in progress."
+    : resets.slots.length > 0
+      ? `Resetting ${resets.slots
+          .map((slot) => formatDeviceLabel(slot, prefix))
+          .join(", ")}.`
+      : "A device reset is in progress.";
   // why a reset can't start right now, for the confirmation step
-  const busyReason = boardResetting
-    ? "A board reset is already in progress."
-    : reset.isRunning
-      ? "Another reset is still running."
+  const busyReason = reset.isRunning
+    ? "Another reset is still running."
+    : resets.active
+      ? `${resettingLabel} Wait for it to finish.`
       : stopInFlight
         ? "A model is being stopped. Resets are paused until it finishes."
         : noDevice
@@ -364,13 +389,13 @@ export function ResetHardwareModal({
         }
       >
         <div className="flex flex-col gap-vesper-4 pt-vesper-2">
-          {boardResetting && !reset.isRunning && (
+          {resets.active && !reset.isRunning && (
             <Admonition variant="info" size="sm">
-              A board reset is in progress. Actions are paused until it
-              finishes, which takes about a minute or two.
+              {resettingLabel} Other resets are paused until it finishes, which
+              takes about {resets.board ? "a minute or two" : "a minute"}.
             </Admonition>
           )}
-          {stopInFlight && !boardResetting && !reset.isRunning && (
+          {stopInFlight && !resets.active && !reset.isRunning && (
             <Admonition variant="info" size="sm">
               A model is being stopped. Resets are paused until it finishes.
             </Admonition>
@@ -388,11 +413,13 @@ export function ResetHardwareModal({
                   Check the hardware connection.
                 </Admonition>
               )}
-              {boardState === "HEALTHY" && (
-                <Admonition variant="success" size="sm" subtle>
-                  The board is healthy. A reset is available if you need it.
-                </Admonition>
-              )}
+              {boardState === "HEALTHY" &&
+                !resets.active &&
+                !reset.isRunning && (
+                  <Admonition variant="success" size="sm" subtle>
+                    The board is healthy. A reset is available if you need it.
+                  </Admonition>
+                )}
               <Admonition variant="danger" size="sm" subtle>
                 Warning: Resetting a chip will interrupt any ongoing processes
                 on that device.
@@ -411,6 +438,10 @@ export function ResetHardwareModal({
                       key={resetTargetKey(unit.target)}
                       unit={unit}
                       progress={reset.getProgress(unit.target)}
+                      resettingElsewhere={
+                        resets.board ||
+                        unit.slots.some((slot) => resets.slots.includes(slot))
+                      }
                       disabled={busy}
                       onReset={() => setConfirming(unit)}
                     />

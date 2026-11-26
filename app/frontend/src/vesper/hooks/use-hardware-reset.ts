@@ -13,6 +13,7 @@ import { useDeviceState } from "@/src/hooks/useDeviceState";
 import { useRefresh } from "@/src/hooks/useRefresh";
 import { getErrorMessage } from "@/src/utils/errors";
 import { CHIP_STATUS_QUERY_KEY } from "./use-chip-status";
+import { beginBoardReset, beginDeviceReset } from "./use-device-resets";
 
 export type ResetStep = "idle" | "stopping" | "resetting" | "done" | "failed";
 
@@ -79,6 +80,15 @@ export function useHardwareReset() {
           ? `/docker-api/stop/stream/${target.containerId}/`
           : `/docker-api/reset_device/stream/${target.slot}/`;
 
+      // Tell every view which devices are being reset: the backend only
+      // reports that some reset is running. A model's devices are reset once
+      // it has stopped, along with the rest of its card when that's idle.
+      let endReset =
+        target.kind === "slot" ? beginDeviceReset([target.slot]) : null;
+      // the backend flags the reset as tt-smi starts, after the step event
+      let stateRefreshed = false;
+      let resetting = target.kind === "slot";
+
       let output = "";
       try {
         const { status, message } = await streamResetAction(
@@ -86,10 +96,22 @@ export function useHardwareReset() {
           (line) => {
             output += `${line}\n`;
             patch({ output });
+            if (resetting && !stateRefreshed) {
+              stateRefreshed = true;
+              refreshDeviceState();
+            }
           },
-          (step) => {
+          (step, deviceIds) => {
             if (step === "deleting") patch({ step: "stopping" });
-            if (step === "resetting") patch({ step: "resetting" });
+            if (step === "resetting") {
+              patch({ step: "resetting" });
+              resetting = true;
+              if (!endReset && target.kind === "model") {
+                endReset = beginDeviceReset(
+                  deviceIds?.length ? deviceIds : target.slots
+                );
+              }
+            }
           }
         );
         if (status !== "success") {
@@ -103,14 +125,16 @@ export function useHardwareReset() {
         patch({ step: "failed", error: getErrorMessage(err) });
         return false;
       } finally {
+        endReset?.();
         afterReset();
       }
     },
-    [afterReset]
+    [afterReset, refreshDeviceState]
   );
 
   const resetBoard = useCallback(async () => {
     setBoard({ step: "stopping", output: "", error: null });
+    const endReset = beginBoardReset();
     try {
       // runs as a backend job: it stops every model before resetting the board
       await startResetAll();
@@ -149,6 +173,7 @@ export function useHardwareReset() {
       }));
       return false;
     } finally {
+      endReset();
       afterReset();
     }
   }, [afterReset, refreshDeviceState, triggerResetAll]);
