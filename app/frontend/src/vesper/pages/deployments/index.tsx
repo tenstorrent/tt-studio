@@ -17,6 +17,7 @@ import { Admonition } from "@tenstorrent/vesper/admonition";
 import { cancelDeployment, deleteModel } from "@/src/api/modelsDeployedApis";
 import { useModels } from "@/src/hooks/useModels";
 import { useActiveDeploymentsContext } from "@/src/providers/ActiveDeploymentsContext";
+import { REGISTER_MODEL_PATH } from "@/src/routes/route-config";
 import { getErrorMessage } from "@/src/utils/errors";
 import { BackButton } from "@/src/vesper/components/back-button";
 import { ContainerLogsModal } from "@/src/vesper/components/container-logs-modal";
@@ -27,6 +28,10 @@ import {
 } from "@/src/vesper/components/job-logs-modal";
 import { ResetHardwareModal } from "@/src/vesper/components/reset-hardware-modal";
 import {
+  StopExternalContainerModal,
+  type ExternalContainerTarget,
+} from "@/src/vesper/components/stop-external-container-modal";
+import {
   WorkflowLogsModal,
   type WorkflowLogsTarget,
 } from "@/src/vesper/components/workflow-logs-modal";
@@ -35,6 +40,10 @@ import {
   withReservations,
 } from "@/src/vesper/hooks/use-chip-status";
 import { useDeployments } from "@/src/vesper/hooks/use-deployments";
+import {
+  useExternalOccupants,
+  type ExternalOccupant,
+} from "@/src/vesper/hooks/use-external-occupants";
 import { useModelCatalog } from "@/src/vesper/hooks/use-model-catalog";
 import { useModelActionsPaused } from "@/src/vesper/hooks/use-model-actions-paused";
 import type { CatalogModel, DeploymentItem } from "@/src/vesper/types";
@@ -64,6 +73,8 @@ export default function DeploymentsPage() {
     isLoading: chipStatusLoading,
     refetch: refetchChipStatus,
   } = useChipStatus();
+  const { occupants: externalOccupants, isRegisterable } =
+    useExternalOccupants();
   const catalog = useModelCatalog();
   const {
     removeDeployment,
@@ -94,6 +105,8 @@ export default function DeploymentsPage() {
   const [resetFor, setResetFor] = useState<DeploymentItem | null>(null);
   const [stoppingSolution, setStoppingSolution] =
     useState<DeploymentItem | null>(null);
+  const [stoppingExternal, setStoppingExternal] =
+    useState<ExternalContainerTarget | null>(null);
   // deploying and stopping are paused during a board reset or a Docker
   // control outage; this says why, or is null
   const paused = useModelActionsPaused();
@@ -444,6 +457,30 @@ export default function DeploymentsPage() {
     [navigate, openLogs, select, paused]
   );
 
+  // a container TT-Studio didn't start can be adopted or stopped, nothing more
+  const externalMenuItemsFor = useCallback(
+    (occupant: ExternalOccupant): MenuItemProps[] => {
+      const menu: MenuItemProps[] = [];
+      if (isRegisterable(occupant.name)) {
+        menu.push({
+          text: "Register in TT-Studio",
+          onSelect: () => navigate(REGISTER_MODEL_PATH),
+        });
+      }
+      menu.push({
+        text: "Stop container",
+        style: paused ? "disabled" : "danger",
+        onSelect: () =>
+          setStoppingExternal({
+            name: occupant.name,
+            deviceIds: occupant.deviceIds,
+          }),
+      });
+      return menu;
+    },
+    [isRegisterable, navigate, paused]
+  );
+
   const deployModel =
     deployModelId && catalog.data
       ? catalog.data.find((m) => m.id === deployModelId)
@@ -522,10 +559,13 @@ export default function DeploymentsPage() {
     <div className="h-full flex text-left">
       <DeploymentsPanel
         items={groupedItems}
+        externalOccupants={externalOccupants}
+        isRegisterable={isRegisterable}
         loading={isLoading}
         chipStatus={chipStatus}
         selectedKey={selected?.key ?? null}
         menuItemsFor={menuItemsFor}
+        externalMenuItemsFor={externalMenuItemsFor}
         onSelect={select}
         onCancel={cancel}
         onRetry={retry}
@@ -560,6 +600,10 @@ export default function DeploymentsPage() {
         <div className="flex-1 min-h-0 overflow-auto">{view}</div>
       </div>
 
+      <StopExternalContainerModal
+        target={stoppingExternal}
+        onClose={() => setStoppingExternal(null)}
+      />
       <StopSolutionModal
         item={stoppingSolution}
         onClose={() => setStoppingSolution(null)}

@@ -7,6 +7,7 @@ import type { ChipStatus } from "@/src/types/chipStatus";
 import type { DeploymentItem } from "@/src/vesper/types";
 import { useChipStatus } from "./use-chip-status";
 import { useDeployments } from "./use-deployments";
+import { externalOccupantOf } from "./use-external-occupants";
 
 export type DeviceStatus =
   | "idle"
@@ -25,6 +26,8 @@ export interface HardwareDevice {
   status: DeviceStatus;
   /** The deployment running on (or deploying onto) this device */
   deployment?: DeploymentItem;
+  /** Name of the container holding this device when TT-Studio didn't start it */
+  externalOccupant?: string;
   /** Device slot that drives this chip, used for resets */
   slot: number;
 }
@@ -127,6 +130,9 @@ export function useHardware() {
         voltage: chip?.voltage ?? null,
         status,
         deployment,
+        externalOccupant: deployment
+          ? undefined
+          : externalOccupantOf(chipStatus, slot),
         slot,
       };
     };

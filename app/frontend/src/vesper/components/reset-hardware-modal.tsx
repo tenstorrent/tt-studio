@@ -24,6 +24,7 @@ import { ControlledModal } from "@/src/vesper/components/controlled-modal";
 import { useDeployments } from "@/src/vesper/hooks/use-deployments";
 import { chipsForSlot } from "@/src/vesper/hooks/use-hardware";
 import { useChipStatus } from "@/src/vesper/hooks/use-chip-status";
+import { externalOccupantOf } from "@/src/vesper/hooks/use-external-occupants";
 import { useDeviceState } from "@/src/hooks/useDeviceState";
 import {
   resetTargetKey,
@@ -40,6 +41,8 @@ interface ResetUnit {
   label: string;
   boardType: string;
   deployment?: DeploymentItem;
+  /** Container holding the slot when TT-Studio didn't start it */
+  externalOccupant?: string;
   occupied: boolean;
 }
 
@@ -101,6 +104,7 @@ function useResetUnits(): ResetUnit[] {
           slots: [slot],
           label: formatDeviceLabel(slot, prefix),
           boardType: boardTypeForSlots([slot]),
+          externalOccupant: externalOccupantOf(chipStatus, slot),
           occupied:
             chipStatus?.slots.find((s) => s.slot_id === slot)?.status ===
             "occupied",
@@ -216,11 +220,24 @@ function ResetUnitCard({
           failed ? "text-vesper-text-error" : "text-vesper-text-accent"
         )}
       >
-        {unit.deployment && (
+        {unit.deployment ? (
           <>
             <Link className="w-4 h-4 shrink-0" />
             <span className="truncate">{unit.deployment.modelName}</span>
           </>
+        ) : (
+          unit.externalOccupant && (
+            <span
+              className="truncate text-vesper-text-secondary"
+              title={`${unit.externalOccupant} (started outside TT-Studio)`}
+            >
+              {unit.externalOccupant}
+              <span className="text-vesper-text-tertiary">
+                {" "}
+                · outside TT-Studio
+              </span>
+            </span>
+          )
         )}
       </Typography>
       {progress.error && (

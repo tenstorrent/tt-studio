@@ -135,6 +135,13 @@ export function DeviceCard({
   if (deployment?.containerId || deployment?.historyId) {
     menuItems.push({ text: "View logs", onSelect: () => onViewLogs(device) });
   }
+  if (device.externalOccupant) {
+    // the deployments panel lists it, with ways to register or stop it
+    menuItems.push({
+      text: "View in Deployments",
+      onSelect: () => navigate(DEPLOYMENTS_PATH),
+    });
+  }
   menuItems.push({
     text: "Reset device",
     style: "danger",
@@ -170,6 +177,23 @@ export function DeviceCard({
           label={status.label}
           animated={status.animated}
         />
+        {device.externalOccupant && (
+          <div className="w-full flex flex-col items-center gap-vesper-half text-center">
+            <Typography
+              variant="label-xs-mono"
+              className="w-full truncate text-vesper-text-primary"
+              title={device.externalOccupant}
+            >
+              {device.externalOccupant}
+            </Typography>
+            <Typography
+              variant="label-xs"
+              className="text-vesper-text-tertiary"
+            >
+              Started outside TT-Studio
+            </Typography>
+          </div>
+        )}
       </div>
       {device.status === "error" ? (
         <div className="flex flex-col gap-vesper-2 mt-auto">

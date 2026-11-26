@@ -5,15 +5,20 @@ import type { MenuItemProps } from "@tenstorrent/vesper/menu";
 import { Skeleton } from "@tenstorrent/vesper/skeleton";
 import { Typography } from "@tenstorrent/vesper/typography";
 import type { ChipStatus } from "@/src/types/chipStatus";
+import type { ExternalOccupant } from "@/src/vesper/hooks/use-external-occupants";
 import type { DeploymentItem } from "@/src/vesper/types";
 import { DeploymentCard } from "./deployment-card";
+import { ExternalContainerCard } from "./external-container-card";
 
 export function DeploymentsPanel({
   items,
+  externalOccupants,
+  isRegisterable,
   loading,
   chipStatus,
   selectedKey,
   menuItemsFor,
+  externalMenuItemsFor,
   onSelect,
   onCancel,
   onRetry,
@@ -21,11 +26,15 @@ export function DeploymentsPanel({
   onRemoveAndRedeploy,
 }: {
   items: DeploymentItem[];
+  /** Containers TT-Studio didn't start that hold devices */
+  externalOccupants: ExternalOccupant[];
+  isRegisterable(name: string): boolean;
   /** Show placeholders for the device counts and the list while loading */
   loading: boolean;
   chipStatus: ChipStatus | null;
   selectedKey: string | null;
   menuItemsFor(item: DeploymentItem): MenuItemProps[];
+  externalMenuItemsFor(occupant: ExternalOccupant): MenuItemProps[];
   onSelect(item: DeploymentItem): void;
   onCancel(item: DeploymentItem): void;
   onRetry(item: DeploymentItem): void;
@@ -72,7 +81,7 @@ export function DeploymentsPanel({
           <Skeleton height={151} className="rounded-vesper-2" />
           <Skeleton height={151} className="rounded-vesper-2" />
         </div>
-      ) : items.length === 0 ? (
+      ) : items.length === 0 && externalOccupants.length === 0 ? (
         <div className="flex-1 flex items-center justify-center p-vesper-6">
           <Typography
             variant="label-md-mono"
@@ -94,6 +103,16 @@ export function DeploymentsPanel({
                 onRetry={() => onRetry(item)}
                 onDismiss={() => onDismiss(item)}
                 onRemoveAndRedeploy={() => onRemoveAndRedeploy(item)}
+              />
+            </li>
+          ))}
+          {/* the rest of the used devices: held by containers started elsewhere */}
+          {externalOccupants.map((occupant) => (
+            <li key={`external:${occupant.name}`}>
+              <ExternalContainerCard
+                occupant={occupant}
+                registerable={isRegisterable(occupant.name)}
+                menuItems={externalMenuItemsFor(occupant)}
               />
             </li>
           ))}

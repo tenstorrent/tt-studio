@@ -84,6 +84,7 @@ export const DEPLOYMENTS_PATH = "/models-deployed";
 export const DEPLOYMENT_HISTORY_PATH = "/deployment-history";
 export const KNOWLEDGE_BASE_PATH = "/rag-management";
 export const SETTINGS_PATH = "/settings";
+export const REGISTER_MODEL_PATH = "/register-model";
 
 // Function to generate routes based on environment variables
 export const getRoutes = (): RouteConfig[] => {
@@ -95,7 +96,7 @@ export const getRoutes = (): RouteConfig[] => {
       title: "Hardware",
     },
     {
-      path: "/register-model",
+      path: REGISTER_MODEL_PATH,
       element: <RegisterModelPage />,
       condition: true,
     },
