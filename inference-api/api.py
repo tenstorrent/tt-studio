@@ -1122,7 +1122,11 @@ def _build_retry_argv_and_reason(current_argv: list[str], request: "RunRequest")
     (called with the first attempt's own argv, since there's no shared sys.argv)."""
     retry_argv = list(current_argv)
     retry_reason_parts: list[str] = []
-    if "--host-volume" in retry_argv:
+    # Only strip auto-selected --host-volume (e.g. preloaded Qwen allowlist);
+    # when the caller passed request.host_volume explicitly (training deploys),
+    # the caller depends on that bind mount and must not silently fall back to
+    # a Docker named volume.
+    if "--host-volume" in retry_argv and not getattr(request, "host_volume", None):
         retry_argv = _strip_cli_option(retry_argv, "--host-volume")
         retry_reason_parts.append("baseline startup without --host-volume")
     if "--host-hf-cache" in retry_argv:
@@ -1133,6 +1137,27 @@ def _build_retry_argv_and_reason(current_argv: list[str], request: "RunRequest")
         retry_reason_parts.append("--skip-system-sw-validation")
     retry_reason = " and ".join(retry_reason_parts) if retry_reason_parts else "same options"
     return retry_argv, retry_reason
+
+
+def _should_skip_explicit_host_volume_retry(
+    request: "RunRequest",
+    current_argv: list[str],
+    retry_argv: list[str],
+    job_id: str,
+) -> bool:
+    """Return True when an explicit request.host_volume failed with no other
+    retry adjustment available, so the real error surfaces instead of retrying
+    identically or falling back to a named volume."""
+    explicit_host_volume = getattr(request, "host_volume", None)
+    if explicit_host_volume and retry_argv == current_argv:
+        logger.error(
+            "Job %s: deploy with explicit --host-volume %s failed and cannot fall back "
+            "to baseline startup without --host-volume; skipping retry",
+            job_id,
+            explicit_host_volume,
+        )
+        return True
+    return False
 
 
 # Lines on a subprocess's stderr that actually indicate a problem. Everything else
@@ -1348,6 +1373,8 @@ def _run_dev_mode_job(
             return return_code, container_info  # no retry, mirrors the in-process re-raise
 
         retry_argv, retry_reason = _build_retry_argv_and_reason(initial_argv, request)
+        if _should_skip_explicit_host_volume_retry(request, initial_argv, retry_argv, job_id):
+            return return_code, container_info
         if "--host-volume" in initial_argv and _job_has_host_volume_weights_warning(job_id):
             logger.warning(
                 "Job %s: host-volume attempt for %s logged a missing weights directory warning before the retry. Expected weights under %s",
@@ -3154,6 +3181,8 @@ async def run_inference(request: RunRequest):
                                 if _is_job_cancelled(job_id):
                                     raise
                                 retry_argv, retry_reason = _build_retry_argv_and_reason(sys.argv, request)
+                                if _should_skip_explicit_host_volume_retry(request, sys.argv, retry_argv, job_id):
+                                    raise
                                 if "--host-volume" in sys.argv and _job_has_host_volume_weights_warning(job_id):
                                     logger.warning(
                                         "Job %s: host-volume attempt for %s logged a missing weights directory warning before the retry. Expected weights under %s",
@@ -3184,32 +3213,33 @@ async def run_inference(request: RunRequest):
                             # Retry once when the initial run fails (but not if cancelled).
                             if return_code != 0 and not _is_job_cancelled(job_id):
                                 retry_argv, retry_reason = _build_retry_argv_and_reason(sys.argv, request)
-                                if "--host-volume" in sys.argv and _job_has_host_volume_weights_warning(job_id):
-                                    logger.warning(
-                                        "Job %s: host-volume attempt for %s logged a missing weights directory warning before the retry. Expected weights under %s",
-                                        job_id,
-                                        expected_host_volume_dir,
-                                        expected_host_weights_dir,
-                                    )
-                                logger.warning(
-                                    "Job %s: first run failed (code %s), retrying once with %s",
-                                    job_id,
-                                    return_code,
-                                    retry_reason,
-                                )
-                                with progress_lock:
-                                    if job_id in progress_store:
-                                        current_progress = progress_store[job_id].get("progress", 0)
-                                        progress_store[job_id].update(
-                                            {
-                                                "status": "retrying",
-                                                "stage": "container_setup",
-                                                "progress": max(current_progress, 70),
-                                                "message": f"Retrying deployment with {retry_reason}...",
-                                                "last_updated": time.time(),
-                                            }
+                                if not _should_skip_explicit_host_volume_retry(request, sys.argv, retry_argv, job_id):
+                                    if "--host-volume" in sys.argv and _job_has_host_volume_weights_warning(job_id):
+                                        logger.warning(
+                                            "Job %s: host-volume attempt for %s logged a missing weights directory warning before the retry. Expected weights under %s",
+                                            job_id,
+                                            expected_host_volume_dir,
+                                            expected_host_weights_dir,
                                         )
-                                return_code, container_info = _execute_run(retry_argv)
+                                    logger.warning(
+                                        "Job %s: first run failed (code %s), retrying once with %s",
+                                        job_id,
+                                        return_code,
+                                        retry_reason,
+                                    )
+                                    with progress_lock:
+                                        if job_id in progress_store:
+                                            current_progress = progress_store[job_id].get("progress", 0)
+                                            progress_store[job_id].update(
+                                                {
+                                                    "status": "retrying",
+                                                    "stage": "container_setup",
+                                                    "progress": max(current_progress, 70),
+                                                    "message": f"Retrying deployment with {retry_reason}...",
+                                                    "last_updated": time.time(),
+                                                }
+                                            )
+                                    return_code, container_info = _execute_run(retry_argv)
                         finally:
                             _active_run_job_id = None
                             # Restore globals while still holding lock so the next run
