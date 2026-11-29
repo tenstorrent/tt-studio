@@ -67,17 +67,16 @@ def get_training_host_volume() -> str:
     internal_dir = os.path.join(
         backend_config.persistent_storage_volume, TRAINING_HOST_VOLUME_SUBDIR
     )
-    if not os.path.isdir(internal_dir):
-        try:
-            os.makedirs(internal_dir, exist_ok=True)
-            # Dir is created root-owned, but the host user (run.py) and container
-            # (uid 1000) also write here. Sticky world-writable 01777 lets both
-            # write while blocking cross-user deletes.
-            os.chmod(internal_dir, 0o1777)
-        except OSError as e:
-            logger.warning(
-                "Could not create training host-volume dir %s: %s", internal_dir, e
-            )
+    try:
+        os.makedirs(internal_dir, exist_ok=True)
+        # Dir may be created root-owned (here or earlier by _custom_datasets_dir),
+        # while the host user (run.py) and container (uid 1000) also write here.
+        # Ensure sticky world-writable 01777 even if the dir already existed.
+        os.chmod(internal_dir, 0o1777)
+    except OSError as e:
+        logger.warning(
+            "Could not prepare training host-volume dir %s: %s", internal_dir, e
+        )
     return os.path.join(
         backend_config.host_peristent_storage_volume, TRAINING_HOST_VOLUME_SUBDIR
     )
