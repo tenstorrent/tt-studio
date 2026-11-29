@@ -379,3 +379,93 @@ class TestDevModeSubprocess(TestCase):
         self.assertIn("--host-volume", retry_argv)
         self.assertIn("/fake/training_volume", retry_argv)
         self.assertNotIn("--host-hf-cache", retry_argv)
+
+    def test_in_process_explicit_host_volume_exception_skips_retry(self):
+        initial_argv = [
+            "run.py", "--model", "TestModel", "--docker-server",
+            "--host-volume", "/fake/training_volume",
+        ]
+        request = SimpleNamespace(
+            skip_system_sw_validation=False,
+            host_volume="/fake/training_volume",
+        )
+        calls = []
+
+        def _fake_execute(argv):
+            calls.append(list(argv))
+            raise ValueError("cannot chmod root-owned host volume")
+
+        with self.assertRaises(ValueError):
+            self.api._run_in_process_job(
+                self.job_id, initial_argv, self.artifact_dir, request, _fake_execute
+            )
+
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--host-volume", calls[0])
+
+    def test_in_process_explicit_host_volume_nonzero_exit_skips_retry(self):
+        initial_argv = [
+            "run.py", "--model", "TestModel", "--docker-server",
+            "--host-volume", "/fake/training_volume",
+        ]
+        request = SimpleNamespace(
+            skip_system_sw_validation=False,
+            host_volume="/fake/training_volume",
+        )
+        calls = []
+
+        def _fake_execute(argv):
+            calls.append(list(argv))
+            return 1, None
+
+        return_code, _ = self.api._run_in_process_job(
+            self.job_id, initial_argv, self.artifact_dir, request, _fake_execute
+        )
+
+        self.assertEqual(return_code, 1)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--host-volume", calls[0])
+
+    def test_in_process_auto_host_volume_exception_retries_once_without_host_volume(self):
+        initial_argv = [
+            "run.py", "--model", "TestModel", "--docker-server",
+            "--host-volume", "/fake/qwen_preloaded",
+        ]
+        request = SimpleNamespace(skip_system_sw_validation=False)
+        calls = []
+
+        def _fake_execute(argv):
+            calls.append(list(argv))
+            if "--host-volume" in argv:
+                raise ValueError("bad auto host volume")
+            return 0, None
+
+        return_code, _ = self.api._run_in_process_job(
+            self.job_id, initial_argv, self.artifact_dir, request, _fake_execute
+        )
+
+        self.assertEqual(return_code, 0)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("--host-volume", calls[0])
+        self.assertNotIn("--host-volume", calls[1])
+
+    def test_in_process_exception_retry_nonzero_does_not_retry_twice(self):
+        initial_argv = [
+            "run.py", "--model", "TestModel", "--docker-server",
+            "--host-volume", "/fake/qwen_preloaded",
+        ]
+        request = SimpleNamespace(skip_system_sw_validation=False)
+        calls = []
+
+        def _fake_execute(argv):
+            calls.append(list(argv))
+            if len(calls) == 1:
+                raise ValueError("first attempt failed")
+            return 1, None
+
+        return_code, _ = self.api._run_in_process_job(
+            self.job_id, initial_argv, self.artifact_dir, request, _fake_execute
+        )
+
+        self.assertEqual(return_code, 1)
+        self.assertEqual(len(calls), 2)

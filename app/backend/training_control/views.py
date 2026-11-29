@@ -20,13 +20,16 @@ from shared_config.backend_config import backend_config
 from shared_config.logger_config import get_logger
 from shared_config.model_config import model_implmentations
 from shared_config.model_type_config import ModelTypes
+from shared_config.training_volume import (
+    TRAINING_VOLUME_SUBDIR,
+    ensure_training_volume_dir,
+)
 from shared_config.user_config import get_tts_api_key
 
 logger = get_logger(__name__)
 
 PROXY_TIMEOUT = 120
 
-TRAINING_VOLUME_SUBDIR = "training_volume"
 CUSTOM_DATASETS_SUBDIR = os.path.join(TRAINING_VOLUME_SUBDIR, "custom_datasets")
 MAX_DATASET_UPLOAD_BYTES = 200 * 1024 * 1024
 MAX_DATASET_PREVIEW_BYTES = 25 * 1024 * 1024
@@ -249,16 +252,10 @@ def _custom_datasets_dir():
     (uploads land here and are copied into the container volume by
     ``_stage_custom_dataset``), so it stays owner-only.
     """
-    training_root = os.path.join(
-        backend_config.persistent_storage_volume, TRAINING_VOLUME_SUBDIR
+    ensure_training_volume_dir(
+        backend_config.persistent_storage_volume,
+        log=logger,
     )
-    try:
-        os.makedirs(training_root, exist_ok=True)
-        os.chmod(training_root, 0o1777)
-    except OSError as e:
-        logger.warning(
-            "Could not prepare training-volume dir %s: %s", training_root, e
-        )
 
     internal_dir = os.path.join(
         backend_config.persistent_storage_volume, CUSTOM_DATASETS_SUBDIR

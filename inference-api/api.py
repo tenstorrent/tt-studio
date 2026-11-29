@@ -4,7 +4,7 @@
 from fastapi import FastAPI, HTTPException, Response, status
 from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel
-from typing import Optional, Dict, Any, Iterable, Tuple
+from typing import Callable, Optional, Dict, Any, Iterable, Tuple
 import asyncio
 import sys
 import os
@@ -1160,6 +1160,108 @@ def _should_skip_explicit_host_volume_retry(
     return False
 
 
+def _prepare_retry_attempt(
+    job_id: str,
+    current_argv: list[str],
+    request: "RunRequest",
+    failure_summary: str,
+    expected_host_volume_dir: Optional[Path] = None,
+    expected_host_weights_dir: Optional[Path] = None,
+) -> Optional[list[str]]:
+    """Build retry argv, emit diagnostics, and set progress status to retrying.
+
+    Returns ``None`` when an explicit ``request.host_volume`` has no valid retry
+    adjustment, signalling callers to surface the original failure directly.
+    """
+    retry_argv, retry_reason = _build_retry_argv_and_reason(current_argv, request)
+    if _should_skip_explicit_host_volume_retry(request, current_argv, retry_argv, job_id):
+        return None
+    if "--host-volume" in current_argv and _job_has_host_volume_weights_warning(job_id):
+        logger.warning(
+            "Job %s: host-volume attempt for %s logged a missing weights directory warning before the retry. Expected weights under %s",
+            job_id,
+            expected_host_volume_dir,
+            expected_host_weights_dir,
+        )
+    logger.warning(
+        "Job %s: %s, retrying once with %s",
+        job_id,
+        failure_summary,
+        retry_reason,
+    )
+    with progress_lock:
+        if job_id in progress_store:
+            current_progress = progress_store[job_id].get("progress", 0)
+            progress_store[job_id].update(
+                {
+                    "status": "retrying",
+                    "stage": "container_setup",
+                    "progress": max(current_progress, 70),
+                    "message": f"Retrying deployment with {retry_reason}...",
+                    "last_updated": time.time(),
+                }
+            )
+    return retry_argv
+
+
+def _run_in_process_job(
+    job_id: str,
+    initial_argv: list[str],
+    script_dir: Path,
+    request: "RunRequest",
+    execute_fn: Callable[[list[str]], Tuple[int, Optional[Dict[str, Any]]]],
+    expected_host_volume_dir: Optional[Path] = None,
+    expected_host_weights_dir: Optional[Path] = None,
+) -> Tuple[int, Optional[Dict[str, Any]]]:
+    """Orchestrate an in-process deploy (dev_mode=False): one run_main() attempt
+    and at most one retry via _prepare_retry_attempt if it raises or exits non-zero."""
+    try:
+        return_code, container_info = execute_fn(list(initial_argv))
+    except Exception as first_attempt_error:
+        # PermissionError on the log directory means the workflow_logs dir is
+        # root-owned (leftover from a previous sudo-based startup). Retrying
+        # with different Docker args won't help — re-raise immediately so the
+        # caller gets a clear error instead of a misleading retry.
+        if isinstance(first_attempt_error, PermissionError) and "workflow_logs" in str(first_attempt_error):
+            logger.error(
+                "Job %s: PermissionError on workflow_logs directory — directory is likely "
+                "root-owned from a previous sudo-based startup. Fix with: "
+                "sudo chown -R $USER: %s/workflow_logs",
+                job_id,
+                script_dir,
+            )
+            raise
+        # Cancelled mid-run (download killed): don't retry, surface as cancelled.
+        if _is_job_cancelled(job_id):
+            raise
+        retry_argv = _prepare_retry_attempt(
+            job_id,
+            list(initial_argv),
+            request,
+            f"first run raised ({type(first_attempt_error).__name__})",
+            expected_host_volume_dir,
+            expected_host_weights_dir,
+        )
+        if retry_argv is None:
+            raise
+        return execute_fn(retry_argv)
+
+    # Retry once when the initial run fails (but not if cancelled).
+    if return_code != 0 and not _is_job_cancelled(job_id):
+        retry_argv = _prepare_retry_attempt(
+            job_id,
+            list(initial_argv),
+            request,
+            f"first run failed (code {return_code})",
+            expected_host_volume_dir,
+            expected_host_weights_dir,
+        )
+        if retry_argv is not None:
+            return execute_fn(retry_argv)
+
+    return return_code, container_info
+
+
 # Lines on a subprocess's stderr that actually indicate a problem. Everything else
 # arriving on stderr (tqdm bars, uv resolve/install output, hf CLI hints) is normal
 # progress and must not be surfaced to the user as an error.
@@ -1372,28 +1474,16 @@ def _run_dev_mode_job(
             )
             return return_code, container_info  # no retry, mirrors the in-process re-raise
 
-        retry_argv, retry_reason = _build_retry_argv_and_reason(initial_argv, request)
-        if _should_skip_explicit_host_volume_retry(request, initial_argv, retry_argv, job_id):
-            return return_code, container_info
-        if "--host-volume" in initial_argv and _job_has_host_volume_weights_warning(job_id):
-            logger.warning(
-                "Job %s: host-volume attempt for %s logged a missing weights directory warning before the retry. Expected weights under %s",
-                job_id, expected_host_volume_dir, expected_host_weights_dir,
-            )
-        logger.warning(
-            "Job %s: first run.py subprocess failed (code %s), retrying once with %s",
-            job_id, return_code, retry_reason,
+        retry_argv = _prepare_retry_attempt(
+            job_id,
+            list(initial_argv),
+            request,
+            f"first run.py subprocess failed (code {return_code})",
+            expected_host_volume_dir,
+            expected_host_weights_dir,
         )
-        with progress_lock:
-            if job_id in progress_store:
-                current_progress = progress_store[job_id].get("progress", 0)
-                progress_store[job_id].update({
-                    "status": "retrying",
-                    "stage": "container_setup",
-                    "progress": max(current_progress, 70),
-                    "message": f"Retrying deployment with {retry_reason}...",
-                    "last_updated": time.time(),
-                })
+        if retry_argv is None:
+            return return_code, container_info
         return_code, container_info = _execute_dev_mode_subprocess(
             job_id, retry_argv, script_dir, env_vars_to_set, pull_state, run_logger
         )
@@ -3158,88 +3248,15 @@ async def run_inference(request: RunRequest):
                                 logger.info(f"Job {job_id}: container_info:= {attempt_container_info}")
                                 return attempt_return_code, attempt_container_info
 
-                            try:
-                                return_code, container_info = _execute_run(sys.argv)
-                            except Exception as first_attempt_error:
-                                # run_main() can raise directly (e.g. local setup validation errors)
-                                # and bypass return-code based retry logic.
-                                #
-                                # PermissionError on the log directory means the workflow_logs dir is
-                                # root-owned (leftover from a previous sudo-based startup). Retrying
-                                # with different Docker args won't help — re-raise immediately so the
-                                # caller gets a clear error instead of a misleading retry.
-                                if isinstance(first_attempt_error, PermissionError) and "workflow_logs" in str(first_attempt_error):
-                                    logger.error(
-                                        "Job %s: PermissionError on workflow_logs directory — directory is likely "
-                                        "root-owned from a previous sudo-based startup. Fix with: "
-                                        "sudo chown -R $USER: %s/workflow_logs",
-                                        job_id,
-                                        script_dir,
-                                    )
-                                    raise
-                                # Cancelled mid-run (download killed): don't retry, surface as cancelled.
-                                if _is_job_cancelled(job_id):
-                                    raise
-                                retry_argv, retry_reason = _build_retry_argv_and_reason(sys.argv, request)
-                                if _should_skip_explicit_host_volume_retry(request, sys.argv, retry_argv, job_id):
-                                    raise
-                                if "--host-volume" in sys.argv and _job_has_host_volume_weights_warning(job_id):
-                                    logger.warning(
-                                        "Job %s: host-volume attempt for %s logged a missing weights directory warning before the retry. Expected weights under %s",
-                                        job_id,
-                                        expected_host_volume_dir,
-                                        expected_host_weights_dir,
-                                    )
-                                logger.warning(
-                                    "Job %s: first run raised (%s), retrying once with %s",
-                                    job_id,
-                                    type(first_attempt_error).__name__,
-                                    retry_reason,
-                                )
-                                with progress_lock:
-                                    if job_id in progress_store:
-                                        current_progress = progress_store[job_id].get("progress", 0)
-                                        progress_store[job_id].update(
-                                            {
-                                                "status": "retrying",
-                                                "stage": "container_setup",
-                                                "progress": max(current_progress, 70),
-                                                "message": f"Retrying deployment with {retry_reason}...",
-                                                "last_updated": time.time(),
-                                            }
-                                        )
-                                return_code, container_info = _execute_run(retry_argv)
-
-                            # Retry once when the initial run fails (but not if cancelled).
-                            if return_code != 0 and not _is_job_cancelled(job_id):
-                                retry_argv, retry_reason = _build_retry_argv_and_reason(sys.argv, request)
-                                if not _should_skip_explicit_host_volume_retry(request, sys.argv, retry_argv, job_id):
-                                    if "--host-volume" in sys.argv and _job_has_host_volume_weights_warning(job_id):
-                                        logger.warning(
-                                            "Job %s: host-volume attempt for %s logged a missing weights directory warning before the retry. Expected weights under %s",
-                                            job_id,
-                                            expected_host_volume_dir,
-                                            expected_host_weights_dir,
-                                        )
-                                    logger.warning(
-                                        "Job %s: first run failed (code %s), retrying once with %s",
-                                        job_id,
-                                        return_code,
-                                        retry_reason,
-                                    )
-                                    with progress_lock:
-                                        if job_id in progress_store:
-                                            current_progress = progress_store[job_id].get("progress", 0)
-                                            progress_store[job_id].update(
-                                                {
-                                                    "status": "retrying",
-                                                    "stage": "container_setup",
-                                                    "progress": max(current_progress, 70),
-                                                    "message": f"Retrying deployment with {retry_reason}...",
-                                                    "last_updated": time.time(),
-                                                }
-                                            )
-                                    return_code, container_info = _execute_run(retry_argv)
+                            return_code, container_info = _run_in_process_job(
+                                job_id,
+                                initial_argv,
+                                script_dir,
+                                request,
+                                _execute_run,
+                                expected_host_volume_dir,
+                                expected_host_weights_dir,
+                            )
                         finally:
                             _active_run_job_id = None
                             # Restore globals while still holding lock so the next run

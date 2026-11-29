@@ -35,6 +35,10 @@ from shared_config.model_overrides import (
     VLLM_MESH_SPEC_FALLBACK as _VLLM_MESH_SPEC_FALLBACK,
 )
 from shared_config.model_type_config import ModelTypes
+from shared_config.training_volume import (
+    TRAINING_VOLUME_SUBDIR,
+    ensure_training_volume_dir,
+)
 from docker_control.artifact_resolution import (
     resolve_artifact_ref,
     resolve_override_docker_image,
@@ -56,27 +60,20 @@ DEPLOYMENT_TIMEOUT_SECONDS = 5 * 60 * 60  # 5 hours
 FASTAPI_BASE_URL = backend_config.tt_inference_api_url
 
 # Shared host-volume subdirectory (under the TT-Studio persistent volume) that
-# training deploys bind-mount via --host-volume. 
-TRAINING_HOST_VOLUME_SUBDIR = "training_volume"
+# training deploys bind-mount via --host-volume.
+TRAINING_HOST_VOLUME_SUBDIR = TRAINING_VOLUME_SUBDIR
 
 
-def get_training_host_volume() -> str:
+def get_training_host_volume(*, strict: bool = False) -> str:
     """
     Host path passed to run.py as --host-volume for training deploys.
     """
-    internal_dir = os.path.join(
-        backend_config.persistent_storage_volume, TRAINING_HOST_VOLUME_SUBDIR
+    ensure_training_volume_dir(
+        backend_config.persistent_storage_volume,
+        host_persistent_storage_volume=backend_config.host_peristent_storage_volume,
+        strict=strict,
+        log=logger,
     )
-    try:
-        os.makedirs(internal_dir, exist_ok=True)
-        # Dir may be created root-owned (here or earlier by _custom_datasets_dir),
-        # while the host user (run.py) and container (uid 1000) also write here.
-        # Ensure sticky world-writable 01777 even if the dir already existed.
-        os.chmod(internal_dir, 0o1777)
-    except OSError as e:
-        logger.warning(
-            "Could not prepare training host-volume dir %s: %s", internal_dir, e
-        )
     return os.path.join(
         backend_config.host_peristent_storage_volume, TRAINING_HOST_VOLUME_SUBDIR
     )
@@ -667,7 +664,7 @@ def run_container(impl, weights_id, device_id=0, host_port=None, use_image_overr
             payload["impl"] = inference_impl
 
         if impl.model_type == ModelTypes.TRAINING:
-            payload["host_volume"] = get_training_host_volume()
+            payload["host_volume"] = get_training_host_volume(strict=True)
         elif host_weights_dir:
             payload["host_weights_dir"] = host_weights_dir
             payload["custom_weights"] = derive_custom_weights_label(host_weights_dir)

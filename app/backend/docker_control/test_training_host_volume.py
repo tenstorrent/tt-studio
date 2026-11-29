@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+#
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import importlib
@@ -117,3 +118,47 @@ class TestGetTrainingHostVolume:
 
         assert host_path == "/host/storage/training_volume"
         assert stat.S_IMODE(training_dir.stat().st_mode) == 0o1777
+
+    def test_skips_chmod_when_training_volume_already_sticky_world_writable(
+        self, tmp_path, monkeypatch, docker_utils_module
+    ):
+        training_dir = tmp_path / "training_volume"
+        training_dir.mkdir()
+        training_dir.chmod(0o1777)
+
+        import shared_config.training_volume as training_volume_mod
+
+        called = []
+        monkeypatch.setattr(
+            training_volume_mod.os,
+            "chmod",
+            lambda *args, **kwargs: called.append((args, kwargs)),
+        )
+
+        host_path = docker_utils_module.get_training_host_volume(strict=True)
+
+        assert host_path == "/host/storage/training_volume"
+        assert called == []
+
+    def test_strict_raises_actionable_error_when_chmod_fails(
+        self, tmp_path, monkeypatch, docker_utils_module
+    ):
+        training_dir = tmp_path / "training_volume"
+        training_dir.mkdir()
+        training_dir.chmod(0o755)
+
+        import shared_config.training_volume as training_volume_mod
+
+        def _deny_chmod(*_args, **_kwargs):
+            raise PermissionError("Operation not permitted")
+
+        monkeypatch.setattr(training_volume_mod.os, "chmod", _deny_chmod)
+
+        # Non-strict mode warns and still returns the path for read-only callers.
+        assert (
+            docker_utils_module.get_training_host_volume(strict=False)
+            == "/host/storage/training_volume"
+        )
+
+        with pytest.raises(RuntimeError, match="sudo chmod 1777 /host/storage/training_volume"):
+            docker_utils_module.get_training_host_volume(strict=True)
