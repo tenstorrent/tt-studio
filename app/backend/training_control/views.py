@@ -242,10 +242,24 @@ def _deployments_serving_job(job_id):
 def _custom_datasets_dir():
     """Container-internal path to the custom-datasets directory (created if absent).
 
-    Only the backend touches this dir: uploads land here and are copied into the
-    training volume by ``_stage_custom_dataset``. Neither the host user nor the
-    training container reads it, so it stays owner-only.
+    The parent ``training_volume`` directory is shared with the host user and
+    training container (uid 1000), so it must keep sticky world-writable
+    ``0o1777`` permissions regardless of whether this endpoint or a trainer
+    deploy creates it first. Only the backend touches ``custom_datasets`` itself
+    (uploads land here and are copied into the container volume by
+    ``_stage_custom_dataset``), so it stays owner-only.
     """
+    training_root = os.path.join(
+        backend_config.persistent_storage_volume, TRAINING_VOLUME_SUBDIR
+    )
+    try:
+        os.makedirs(training_root, exist_ok=True)
+        os.chmod(training_root, 0o1777)
+    except OSError as e:
+        logger.warning(
+            "Could not prepare training-volume dir %s: %s", training_root, e
+        )
+
     internal_dir = os.path.join(
         backend_config.persistent_storage_volume, CUSTOM_DATASETS_SUBDIR
     )
