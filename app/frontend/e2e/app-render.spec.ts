@@ -77,15 +77,21 @@ test.describe("route smoke tests", () => {
 });
 
 test.describe("routing edge cases", () => {
-  test("unknown paths render the 404 page inside the layout", async ({
+  test("unknown paths render the not-found page inside the layout", async ({
     page,
   }) => {
     await mockBackend(page);
     await page.goto("/definitely-not-a-route");
 
-    await expect(page.getByRole("heading", { name: "404" })).toBeVisible();
-    await expect(page.getByText("Page Not Found")).toBeVisible();
+    await expect(
+      page.getByText("Page not found", { exact: true })
+    ).toBeVisible();
+    await expect(page.getByText("/definitely-not-a-route")).toBeVisible();
     await expectPageInLayout(page);
+
+    // and it leads back to the home page
+    await page.getByRole("button", { name: "Go to the home page" }).click();
+    await expect(page).toHaveURL(/\/$/);
   });
 
   test("/voice-pipeline redirects to /voice-agent", async ({ page }) => {
