@@ -140,7 +140,10 @@ export function useHardware() {
       let status: DeviceStatus = "idle";
       if (resettingChips.has(index)) status = "resetting";
       else if (boardState === "BAD_STATE") status = "error";
+      // a container being stopped holds its chip until it's gone, after which
+      // the chip shows as resetting
       else if (deployment?.state === "active") status = "busy";
+      else if (deployment?.state === "stopping") status = "busy";
       else if (deployment?.state === "error") status = "error";
       else if (deployment) status = "deploying";
       else if (occupiedSlots.has(slot)) status = "busy";

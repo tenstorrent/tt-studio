@@ -28,6 +28,7 @@ const CARD_BORDER: Record<DeploymentState, string> = {
   downloading: "border-vesper-border-accent-base",
   deploying: "border-vesper-border-warning-base",
   active: "border-vesper-border-secondary",
+  stopping: "border-vesper-border-secondary",
   "download-failed": "border-vesper-border-error-base",
   "deploy-failed": "border-vesper-border-error-base",
   error: "border-vesper-border-error-base",
@@ -268,8 +269,11 @@ export function DeploymentDetail({
   const inFlight = item.state === "downloading" || item.state === "deploying";
   const failed =
     item.state === "download-failed" || item.state === "deploy-failed";
+  // the container is on its way out; there's nothing left to do with it
+  const stopping = item.state === "stopping";
   // a container's logs, a dead container's workflow log, or the deploy job's
-  const canOpenLogs = !!item.containerId || !!item.historyId || !!item.jobId;
+  const canOpenLogs =
+    !stopping && (!!item.containerId || !!item.historyId || !!item.jobId);
   // deploying and stopping are paused during a board reset or a Docker
   // control outage; cancelling a deploy that has a container stops it
   const paused = !!useModelActionsPaused();
@@ -328,7 +332,7 @@ export function DeploymentDetail({
 
         <DevicesPanel deviceIds={item.deviceIds} pending={!item.containerId} />
 
-        {item.state !== "active" && item.state !== "error" && (
+        {(inFlight || failed) && (
           <Button
             type="button"
             size="md"
@@ -346,7 +350,7 @@ export function DeploymentDetail({
             size="sm"
             variant="tertiary"
             className="flex-1"
-            disabled={!item.containerId || item.state === "error"}
+            disabled={!item.containerId || item.state === "error" || stopping}
             onClick={() =>
               navigate(`/api-info/${encodeURIComponent(item.containerId!)}`)
             }
@@ -382,10 +386,10 @@ export function DeploymentDetail({
               variant="tertiary"
               className="shrink-0 whitespace-nowrap"
               iconLeft={<ErrorIcon />}
-              disabled={!item.containerId || item.dead || paused}
+              disabled={!item.containerId || item.dead || paused || stopping}
               onClick={onStop}
             >
-              Stop container
+              {stopping ? "Stopping…" : "Stop container"}
             </Button>
           )}
         </div>

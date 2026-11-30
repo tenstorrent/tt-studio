@@ -31,6 +31,8 @@ export type DeploymentState =
   | "downloading"
   | "deploying"
   | "active"
+  /** Its container is being stopped (and its devices reset) */
+  | "stopping"
   | "download-failed"
   | "deploy-failed"
   | "error";

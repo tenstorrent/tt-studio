@@ -24,6 +24,7 @@ import type { Model } from "@/src/contexts/ModelsContext";
 import type { CatalogModel, DeploymentItem } from "@/src/vesper/types";
 import { useModelCatalog } from "./use-model-catalog";
 import { useModelHealth, type ModelHealth } from "./use-model-health";
+import { useStoppingContainers } from "./use-stopping-containers";
 import {
   useDeploymentHistory,
   type DeploymentHistoryRecord,
@@ -181,6 +182,7 @@ function jobItem(
 
 function containerItem(
   model: Model,
+  stopping: boolean,
   health: ModelHealth | undefined,
   job: ActiveDeployment | undefined,
   jobProgress: DeploymentProgressData | undefined,
@@ -204,6 +206,10 @@ function containerItem(
       ? Date.parse(historyRecord.deployed_at)
       : undefined,
   };
+
+  // Being stopped: once the container is gone its health check fails, which
+  // would otherwise read as warming up until the models list catches up
+  if (stopping) return { ...base, state: "stopping" };
 
   if (failedRecord) {
     return {
@@ -266,7 +272,7 @@ function containerItem(
 /**
  * Every deployment TT-Studio knows about in this session, in one list: deploys
  * still downloading (no container yet), containers warming up, active models,
- * and deployments that failed or died. This is the single source of truth for
+ * containers being stopped, and deployments that failed or died. This is the single source of truth for
  * the deployments panel, the sidebar demo links, and the hardware page. A
  * container joins the list once its first health check is back, rather than
  * being shown in a guessed state until then.
@@ -287,6 +293,7 @@ export function useDeployments() {
     subscribeDismissed,
     () => dismissedErrors
   );
+  const stopping = useStoppingContainers();
 
   // A full board reset forgets the containers that died this session.
   if (lastResetAllNonce === null) {
@@ -350,6 +357,7 @@ export function useDeployments() {
       );
       const item = containerItem(
         model,
+        stopping.has(model.id),
         healthById[model.id],
         job,
         job ? progressByJob[job.jobId] : undefined,
@@ -362,8 +370,10 @@ export function useDeployments() {
     }
 
     // containers that died after being seen alive and have since been removed
+    // (one being stopped is gone because of the stop, not dead)
     for (const [id, record] of failedById) {
-      if (liveIds.has(id) || dismissed.includes(id)) continue;
+      if (liveIds.has(id) || dismissed.includes(id) || stopping.has(id))
+        continue;
       if (!seenLiveContainerIds.has(id) && !startedThisSession(record))
         continue;
       const catalogModel = matchCatalogModel(catalog.data, record.model_name);
@@ -414,6 +424,7 @@ export function useDeployments() {
     history.data,
     catalog.data,
     dismissed,
+    stopping,
   ]);
 
   /** Drop a failed deploy or a dead container's card. */

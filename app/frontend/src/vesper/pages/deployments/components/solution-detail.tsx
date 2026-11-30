@@ -52,6 +52,9 @@ export function SolutionDetail({
     (m) => m.state === "downloading" || m.state === "deploying"
   );
   const withContainers = members.filter((m) => m.containerId);
+  // members whose containers are on their way out have nothing left to use
+  const anyStopping = members.some((m) => m.state === "stopping");
+  const usable = members.filter((m) => m.state !== "stopping");
   // stopping is paused during a board reset or a Docker control outage, and
   // cancelling stops whichever members already have a container
   const paused = !!useModelActionsPaused();
@@ -74,6 +77,7 @@ export function SolutionDetail({
           item.state === "downloading" && "border-vesper-border-accent-base",
           item.state === "deploying" && "border-vesper-border-warning-base",
           item.state === "active" && "border-vesper-border-secondary",
+          item.state === "stopping" && "border-vesper-border-secondary",
           (item.state === "error" ||
             item.state === "download-failed" ||
             item.state === "deploy-failed") &&
@@ -115,18 +119,27 @@ export function SolutionDetail({
                     {member.modelName}
                   </Typography>
                   <StatusIndicator
-                    state={member.state === "active" ? "ready" : "error"}
+                    state={
+                      member.state === "active"
+                        ? "ready"
+                        : member.state === "stopping"
+                          ? "progress"
+                          : "error"
+                    }
+                    animated={member.state === "stopping"}
                     label={STATE_LABEL[member.state]}
                   />
                 </div>
-                {member.errorMessage && member.state !== "active" && (
-                  <Typography
-                    variant="copy-xs"
-                    className="text-vesper-text-error break-words"
-                  >
-                    {member.errorMessage}
-                  </Typography>
-                )}
+                {member.errorMessage &&
+                  member.state !== "active" &&
+                  member.state !== "stopping" && (
+                    <Typography
+                      variant="copy-xs"
+                      className="text-vesper-text-error break-words"
+                    >
+                      {member.errorMessage}
+                    </Typography>
+                  )}
                 <DeployBlockerList
                   blockers={blockersFor(member)}
                   actions={blockerActions}
@@ -157,14 +170,16 @@ export function SolutionDetail({
             size="sm"
             variant="tertiary"
             className="flex-1"
-            disabled={withContainers.length === 0}
-            items={withContainers.map((member) => ({
-              text: member.modelName,
-              onSelect: () =>
-                navigate(
-                  `/api-info/${encodeURIComponent(member.containerId!)}`
-                ),
-            }))}
+            disabled={!usable.some((m) => m.containerId)}
+            items={usable
+              .filter((m) => m.containerId)
+              .map((member) => ({
+                text: member.modelName,
+                onSelect: () =>
+                  navigate(
+                    `/api-info/${encodeURIComponent(member.containerId!)}`
+                  ),
+              }))}
           >
             API
           </Menu>
@@ -175,9 +190,9 @@ export function SolutionDetail({
             variant="tertiary"
             className="flex-1"
             disabled={
-              !members.some((m) => m.containerId || m.historyId || m.jobId)
+              !usable.some((m) => m.containerId || m.historyId || m.jobId)
             }
-            items={members
+            items={usable
               .filter((m) => m.containerId || m.historyId || m.jobId)
               .map((member) => ({
                 text: member.modelName,
@@ -205,10 +220,10 @@ export function SolutionDetail({
               variant="tertiary"
               className="shrink-0 whitespace-nowrap"
               iconLeft={<ErrorIcon />}
-              disabled={withContainers.length === 0 || paused}
+              disabled={withContainers.length === 0 || paused || anyStopping}
               onClick={onStop}
             >
-              Stop all
+              {anyStopping ? "Stopping…" : "Stop all"}
             </Button>
           )}
         </div>

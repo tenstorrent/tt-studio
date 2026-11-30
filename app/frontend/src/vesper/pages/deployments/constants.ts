@@ -7,6 +7,7 @@ export const STATE_LABEL: Record<DeploymentState, string> = {
   downloading: "Downloading",
   deploying: "Deploying",
   active: "Active",
+  stopping: "Stopping",
   "download-failed": "Download failed",
   "deploy-failed": "Deployment failed",
   error: "Error",

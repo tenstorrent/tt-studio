@@ -54,6 +54,7 @@ const STATE_PRIORITY: DeploymentState[] = [
   "download-failed",
   "downloading",
   "deploying",
+  "stopping",
   "active",
 ];
 

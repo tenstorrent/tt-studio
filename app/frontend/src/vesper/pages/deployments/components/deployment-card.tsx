@@ -29,6 +29,10 @@ const BORDER: Record<DeploymentState, { idle: string; selected: string }> = {
     idle: "border-vesper-border-tertiary",
     selected: "border-vesper-border-primary",
   },
+  stopping: {
+    idle: "border-vesper-border-tertiary",
+    selected: "border-vesper-border-primary",
+  },
   "download-failed": {
     idle: "border-vesper-border-error-subtle",
     selected: "border-vesper-border-error-base",
@@ -48,14 +52,26 @@ const MONO_STATUS =
 
 /** The deployment's status line: a loader while in flight, else a status dot. */
 export function DeploymentStatus({ state }: { state: DeploymentState }) {
-  if (state === "downloading" || state === "deploying") {
+  if (
+    state === "downloading" ||
+    state === "deploying" ||
+    state === "stopping"
+  ) {
     return (
       <Typography
         as="span"
         variant="label-xs-mono"
         className="flex items-center gap-vesper-2 text-vesper-text-secondary"
       >
-        <MatrixLoader tone={state === "downloading" ? "accent" : "warning"} />
+        <MatrixLoader
+          tone={
+            state === "downloading"
+              ? "accent"
+              : state === "deploying"
+                ? "warning"
+                : "neutral"
+          }
+        />
         {STATE_LABEL[state]}
       </Typography>
     );

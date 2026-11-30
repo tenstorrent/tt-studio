@@ -46,6 +46,7 @@ import {
 } from "@/src/vesper/hooks/use-external-occupants";
 import { useModelCatalog } from "@/src/vesper/hooks/use-model-catalog";
 import { useModelActionsPaused } from "@/src/vesper/hooks/use-model-actions-paused";
+import { useContainerStops } from "@/src/vesper/hooks/use-stopping-containers";
 import type { CatalogModel, DeploymentItem } from "@/src/vesper/types";
 import { getDemosForModelType } from "@/src/vesper/utils/models";
 import { Catalog, type CatalogTab } from "./components/catalog";
@@ -89,6 +90,7 @@ export default function DeploymentsPage() {
     reservedDeviceIds,
   } = useActiveDeploymentsContext();
   const { refreshModels } = useModels();
+  const stops = useContainerStops();
   const deploy = useDeployModel();
 
   useAutoDeploy();
@@ -307,7 +309,8 @@ export default function DeploymentsPage() {
         }
         try {
           if (member.containerId && !member.dead) {
-            await deleteModel(member.containerId);
+            const containerId = member.containerId;
+            await stops.track([containerId], () => deleteModel(containerId));
           }
           const result = await deploy.mutateAsync(
             voiceAgentMemberRequest(
@@ -343,6 +346,7 @@ export default function DeploymentsPage() {
       replaceMemberJob,
       dismiss,
       refreshModels,
+      stops,
     ]
   );
 
@@ -399,30 +403,37 @@ export default function DeploymentsPage() {
         content: `Stopping ${item.modelName}…`,
       });
       // every member, whatever state it's in, so nothing is left running
+      const members = item.members ?? [];
       const failures: string[] = [];
-      for (const member of item.members ?? []) {
-        try {
-          if (member.containerId && !member.dead) {
-            // a running container: stopping it also resets its devices
-            await deleteModel(member.containerId);
-            if (member.jobId) removeDeployment(member.jobId);
-          } else if (member.jobId && !member.containerId) {
-            // a deploy with no container yet: cancel it if it's still going
-            if (
-              member.state === "downloading" ||
-              member.state === "deploying"
-            ) {
-              await cancelDeployment(member.jobId);
+      // running containers show as stopping until the list catches up
+      const containerIds = members
+        .filter((m) => m.containerId && !m.dead)
+        .map((m) => m.containerId!);
+      await stops.track(containerIds, async () => {
+        for (const member of members) {
+          try {
+            if (member.containerId && !member.dead) {
+              // a running container: stopping it also resets its devices
+              await deleteModel(member.containerId);
+              if (member.jobId) removeDeployment(member.jobId);
+            } else if (member.jobId && !member.containerId) {
+              // a deploy with no container yet: cancel it if it's still going
+              if (
+                member.state === "downloading" ||
+                member.state === "deploying"
+              ) {
+                await cancelDeployment(member.jobId);
+              }
+              removeDeployment(member.jobId);
+            } else {
+              // a container that already died has nothing left to stop
+              dismiss(member);
             }
-            removeDeployment(member.jobId);
-          } else {
-            // a container that already died has nothing left to stop
-            dismiss(member);
+          } catch (err) {
+            failures.push(`${member.modelName}: ${getErrorMessage(err)}`);
           }
-        } catch (err) {
-          failures.push(`${member.modelName}: ${getErrorMessage(err)}`);
         }
-      }
+      });
       if (failures.length === 0) {
         toast.update({
           variant: "success",
@@ -437,16 +448,8 @@ export default function DeploymentsPage() {
           content: `Couldn't stop all of ${item.modelName}. ${failures.join(" ")}`,
         });
       }
-      refreshModels();
     },
-    [
-      dismiss,
-      refreshModels,
-      removeDeployment,
-      removeGroup,
-      selectedKey,
-      showCatalog,
-    ]
+    [dismiss, removeDeployment, removeGroup, selectedKey, showCatalog, stops]
   );
 
   const menuItemsFor = useCallback(
@@ -456,11 +459,16 @@ export default function DeploymentsPage() {
           { text: "View details", onSelect: () => select(item) },
           {
             text: "Stop all",
-            style: paused ? "disabled" : "danger",
+            style:
+              paused || item.members.some((m) => m.state === "stopping")
+                ? "disabled"
+                : "danger",
             onSelect: () => setStoppingSolution(item),
           },
         ];
       }
+      // on its way out: nothing left to open or stop
+      if (item.state === "stopping") return [];
       const menu: MenuItemProps[] = [];
       if (item.state === "active" && item.containerId) {
         for (const demo of getDemosForModelType(item.modelType)) {

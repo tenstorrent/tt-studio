@@ -23,6 +23,10 @@ import {
 } from "@/src/vesper/hooks/use-chip-status";
 import { beginDeviceReset } from "@/src/vesper/hooks/use-device-resets";
 import { useModelActionsPaused } from "@/src/vesper/hooks/use-model-actions-paused";
+import {
+  beginContainerStop,
+  useContainerStops,
+} from "@/src/vesper/hooks/use-stopping-containers";
 import type { DeploymentItem } from "@/src/vesper/types";
 import { formatDeviceLabel } from "@/src/vesper/utils/models";
 
@@ -84,8 +88,8 @@ export function StopDeploymentModal({
 }) {
   const queryClient = useQueryClient();
   const deleteStream = useDeleteStream();
-  const { refreshModels, setUserStoppedModel, setIsDeleteInFlight } =
-    useModels();
+  const { setUserStoppedModel, setIsDeleteInFlight } = useModels();
+  const { settle } = useContainerStops();
   const { triggerHardwareRefresh } = useRefresh();
   const { refresh: refreshDeviceState } = useDeviceState();
   const paused = useModelActionsPaused();
@@ -105,6 +109,33 @@ export function StopDeploymentModal({
   // loses track of the stop; don't leave resets blocked behind it
   useEffect(() => () => setIsDeleteInFlight(false), [setIsDeleteInFlight]);
 
+  // While the stop runs, every view shows the container as stopping. Once it
+  // ends, refresh what the deployment list is built from before dropping that,
+  // so the card doesn't fall back to its old state before it's gone.
+  const endStopRef = useRef<(() => void) | null>(null);
+  const startStop = (containerId: string) => {
+    endStopRef.current?.();
+    endStopRef.current = beginContainerStop([containerId]);
+    deleteStream.start(containerId);
+  };
+  useEffect(() => {
+    if (!finished) return;
+    refreshDeviceState();
+    void triggerHardwareRefresh();
+    queryClient.invalidateQueries({ queryKey: CHIP_STATUS_QUERY_KEY });
+    const end = endStopRef.current;
+    endStopRef.current = null;
+    if (end) void settle().finally(end);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [finished]);
+  useEffect(
+    () => () => {
+      endStopRef.current?.();
+      endStopRef.current = null;
+    },
+    []
+  );
+
   // close shortly after a successful stop
   useEffect(() => {
     if (deleteStream.status !== "success") return;
@@ -112,6 +143,8 @@ export function StopDeploymentModal({
     const timer = setTimeout(() => {
       if (itemRef.current) onStopped?.(itemRef.current);
       onClose();
+      // ready for the next stop, rather than reopening on this one's result
+      deleteStream.reset();
     }, 1500);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -123,11 +156,6 @@ export function StopDeploymentModal({
   }, [deleteStream.step, refreshDeviceState]);
 
   const handleClose = () => {
-    if (finished) {
-      refreshModels();
-      void triggerHardwareRefresh();
-      queryClient.invalidateQueries({ queryKey: CHIP_STATUS_QUERY_KEY });
-    }
     if (!running) deleteStream.reset();
     onClose();
   };
@@ -254,7 +282,7 @@ export function StopDeploymentModal({
               variant="danger"
               disabled={!!paused}
               onClick={() => {
-                if (item?.containerId) deleteStream.start(item.containerId);
+                if (item?.containerId) startStop(item.containerId);
               }}
             >
               Stop container

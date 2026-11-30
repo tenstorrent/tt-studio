@@ -141,6 +141,8 @@ function unitStatus(
   }
   if (unit.deployment?.state === "error")
     return { state: "error", label: "Failed" };
+  if (unit.deployment?.state === "stopping")
+    return { state: "progress", label: "Stopping", animated: true };
   if (unit.deployment?.state === "active" || unit.occupied)
     return { state: "ready", label: "Busy" };
   if (unit.deployment) return { state: "progress", label: "Deploying" };
@@ -265,7 +267,7 @@ function ResetUnitCard({
         variant={failed ? "danger" : "tertiary"}
         iconLeft={<Reset />}
         className="mr-auto"
-        disabled={disabled}
+        disabled={disabled || unit.deployment?.state === "stopping"}
         onClick={onReset}
       >
         Reset

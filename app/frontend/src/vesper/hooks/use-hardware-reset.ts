@@ -14,6 +14,10 @@ import { useRefresh } from "@/src/hooks/useRefresh";
 import { getErrorMessage } from "@/src/utils/errors";
 import { CHIP_STATUS_QUERY_KEY } from "./use-chip-status";
 import { beginBoardReset, beginDeviceReset } from "./use-device-resets";
+import {
+  beginContainerStop,
+  useContainerStops,
+} from "./use-stopping-containers";
 
 export type ResetStep = "idle" | "stopping" | "resetting" | "done" | "failed";
 
@@ -47,18 +51,21 @@ export function resetTargetKey(target: ResetTarget) {
  */
 export function useHardwareReset() {
   const queryClient = useQueryClient();
-  const { refreshModels } = useModels();
+  const { models } = useModels();
+  const { settle } = useContainerStops();
   const { refresh: refreshDeviceState } = useDeviceState();
   const { triggerResetAll } = useRefresh();
 
   const [targets, setTargets] = useState<Record<string, ResetProgress>>({});
   const [board, setBoard] = useState<ResetProgress>(IDLE);
 
-  const afterReset = useCallback(() => {
-    refreshModels();
+  // `settle` refreshes the deployed models (and history), so any containers
+  // marked as stopping can be let go once it's done
+  const afterReset = useCallback(async () => {
     refreshDeviceState();
     queryClient.invalidateQueries({ queryKey: CHIP_STATUS_QUERY_KEY });
-  }, [refreshModels, refreshDeviceState, queryClient]);
+    await settle();
+  }, [settle, refreshDeviceState, queryClient]);
 
   const resetTarget = useCallback(
     async (target: ResetTarget) => {
@@ -85,6 +92,11 @@ export function useHardwareReset() {
       // it has stopped, along with the rest of its card when that's idle.
       let endReset =
         target.kind === "slot" ? beginDeviceReset([target.slot]) : null;
+      // and that a model's container is on its way out
+      const endStop =
+        target.kind === "model"
+          ? beginContainerStop([target.containerId])
+          : null;
       // the backend flags the reset as tt-smi starts, after the step event
       let stateRefreshed = false;
       let resetting = target.kind === "slot";
@@ -126,7 +138,7 @@ export function useHardwareReset() {
         return false;
       } finally {
         endReset?.();
-        afterReset();
+        void afterReset().finally(() => endStop?.());
       }
     },
     [afterReset, refreshDeviceState]
@@ -135,6 +147,8 @@ export function useHardwareReset() {
   const resetBoard = useCallback(async () => {
     setBoard({ step: "stopping", output: "", error: null });
     const endReset = beginBoardReset();
+    // the job stops every deployed model first
+    const endStop = beginContainerStop(models.map((m) => m.id));
     try {
       // runs as a backend job: it stops every model before resetting the board
       await startResetAll();
@@ -174,9 +188,9 @@ export function useHardwareReset() {
       return false;
     } finally {
       endReset();
-      afterReset();
+      void afterReset().finally(endStop);
     }
-  }, [afterReset, refreshDeviceState, triggerResetAll]);
+  }, [afterReset, refreshDeviceState, triggerResetAll, models]);
 
   const clear = useCallback(() => {
     setTargets({});
