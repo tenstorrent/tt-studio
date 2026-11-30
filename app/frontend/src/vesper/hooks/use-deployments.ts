@@ -318,7 +318,13 @@ export function useDeployments() {
   }
 
   const containerIds = useMemo(() => models.map((m) => m.id), [models]);
-  const healthById = useModelHealth(containerIds);
+  // a container being stopped shows as stopping whatever its health, and once
+  // it's removed every check fails until the models list catches up
+  const healthCheckedIds = useMemo(
+    () => containerIds.filter((id) => !stopping.has(id)),
+    [containerIds, stopping]
+  );
+  const healthById = useModelHealth(healthCheckedIds);
 
   const { items, hasUncheckedContainers } = useMemo(() => {
     const liveIds = new Set(containerIds);

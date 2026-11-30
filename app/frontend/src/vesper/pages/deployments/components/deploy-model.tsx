@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
+import { isAxiosError } from "axios";
 import { Admonition } from "@tenstorrent/vesper/admonition";
 import { Button } from "@tenstorrent/vesper/button";
 import { Spinner } from "@tenstorrent/vesper/icons";
@@ -137,10 +138,18 @@ export function DeployModel({ model }: { model: CatalogModel }) {
   const settings = useQuery({ queryKey: ["settings"], queryFn: getSettings });
   const hfTokenMissing = settings.data ? !settings.data.hf_token.set : false;
 
-  // fine-tuned weights promoted from training jobs
+  // Fine-tuned weights promoted from training jobs. Only the inference
+  // server's own models can have them, and the backend doesn't know community
+  // models at all (it answers 404 for them), so those aren't asked about.
   const checkpoints = useQuery({
     queryKey: ["merged-checkpoints", model.id],
     queryFn: () => fetchMergedCheckpoints(model.id),
+    enabled: model.source !== "community",
+    // a 4xx won't go away by asking again; without an answer the model just
+    // deploys with its base weights
+    retry: (failureCount, error) =>
+      failureCount < 3 &&
+      !(isAxiosError(error) && (error.response?.status ?? 500) < 500),
     select: (data) => data.filter((c) => c.valid),
   });
   const [checkpoint, setCheckpoint] = useState(BASE_MODEL);
