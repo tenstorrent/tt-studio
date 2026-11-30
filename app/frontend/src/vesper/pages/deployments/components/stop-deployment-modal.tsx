@@ -78,13 +78,17 @@ function Step({
  */
 export function StopDeploymentModal({
   item,
+  redeploy = false,
   onClose,
   onStopped,
 }: {
   /** The deployment to stop; the modal is open while this is set */
   item: DeploymentItem | null;
+  /** Whether the page redeploys the model once it's stopped; passed back to `onStopped` */
+  redeploy?: boolean;
   onClose(): void;
-  onStopped?(item: DeploymentItem): void;
+  /** Called once per successful stop, with what it was started for */
+  onStopped?(item: DeploymentItem, options: { redeploy: boolean }): void;
 }) {
   const queryClient = useQueryClient();
   const deleteStream = useDeleteStream();
@@ -102,6 +106,24 @@ export function StopDeploymentModal({
   const itemRef = useRef(item);
   if (item) itemRef.current = item;
 
+  // What the running (or last) stop was started for. Kept apart from the
+  // props, which change once the modal is minimized or another stop opens.
+  const stopRef = useRef<{
+    item: DeploymentItem;
+    redeploy: boolean;
+    reported: boolean;
+  } | null>(null);
+  const onStoppedRef = useRef(onStopped);
+  onStoppedRef.current = onStopped;
+  // Tell the page once per successful stop, whether the modal closes itself
+  // or the user closes it first; e.g. "Remove and redeploy" redeploys here
+  const reportStopped = () => {
+    const stop = stopRef.current;
+    if (!stop || stop.reported) return;
+    stop.reported = true;
+    onStoppedRef.current?.(stop.item, { redeploy: stop.redeploy });
+  };
+
   useEffect(() => {
     setIsDeleteInFlight(running);
   }, [running, setIsDeleteInFlight]);
@@ -113,10 +135,12 @@ export function StopDeploymentModal({
   // ends, refresh what the deployment list is built from before dropping that,
   // so the card doesn't fall back to its old state before it's gone.
   const endStopRef = useRef<(() => void) | null>(null);
-  const startStop = (containerId: string) => {
+  const startStop = (target: DeploymentItem) => {
+    if (!target.containerId) return;
+    stopRef.current = { item: target, redeploy, reported: false };
     endStopRef.current?.();
-    endStopRef.current = beginContainerStop([containerId]);
-    deleteStream.start(containerId);
+    endStopRef.current = beginContainerStop([target.containerId]);
+    deleteStream.start(target.containerId);
   };
   useEffect(() => {
     if (!finished) return;
@@ -141,7 +165,7 @@ export function StopDeploymentModal({
     if (deleteStream.status !== "success") return;
     setUserStoppedModel(true);
     const timer = setTimeout(() => {
-      if (itemRef.current) onStopped?.(itemRef.current);
+      reportStopped();
       onClose();
       // ready for the next stop, rather than reopening on this one's result
       deleteStream.reset();
@@ -156,6 +180,8 @@ export function StopDeploymentModal({
   }, [deleteStream.step, refreshDeviceState]);
 
   const handleClose = () => {
+    // closed before the modal got to close itself
+    if (deleteStream.status === "success") reportStopped();
     if (!running) deleteStream.reset();
     onClose();
   };
@@ -282,7 +308,7 @@ export function StopDeploymentModal({
               variant="danger"
               disabled={!!paused}
               onClick={() => {
-                if (item?.containerId) startStop(item.containerId);
+                if (item) startStop(item);
               }}
             >
               Stop container

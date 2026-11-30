@@ -665,10 +665,11 @@ export default function DeploymentsPage() {
 
       <StopDeploymentModal
         item={stopping?.item ?? null}
+        redeploy={stopping?.redeploy ?? false}
         onClose={() => setStopping(null)}
-        onStopped={(item) => {
+        onStopped={(item, { redeploy: again }) => {
           dismiss(item);
-          if (stopping?.redeploy) void redeploy(item);
+          if (again) void redeploy(item);
           else if (selectedKey === item.key) showCatalog();
         }}
       />
