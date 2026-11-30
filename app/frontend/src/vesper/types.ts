@@ -49,7 +49,10 @@ export interface DeploymentItem {
   jobId?: string;
   /** Device slots the deployment occupies */
   deviceIds: number[];
-  /** 0-100, only set while downloading or deploying */
+  /**
+   * 0-100 across the whole deploy (the deploy job fills the first half, the
+   * container's warm-up the second), only set while downloading or deploying
+   */
   progress: number | null;
   /** Human readable label for the current stage */
   stageLabel?: string;

@@ -67,6 +67,19 @@ function getStageLabel(progress: DeploymentProgressData | null | undefined) {
   return STAGE_LABELS[progress.stage] ?? progress.stage ?? "Starting";
 }
 
+// One bar for the whole deploy. The deploy job (image pull, weight download,
+// container start) and then the container's warm-up each report progress on
+// their own 0-100 scale, and the bar went back to the start when one handed
+// over to the other. The job fills the first half and the warm-up the second.
+const JOB_SHARE = 50;
+const clampPercent = (value: number) => Math.max(0, Math.min(100, value));
+/** Overall progress for the deploy job's own percentage */
+const jobProgress = (percent: number) =>
+  Math.round((clampPercent(percent) * JOB_SHARE) / 100);
+/** Overall progress for the container's warm-up percentage */
+const warmUpProgress = (percent: number) =>
+  Math.round(JOB_SHARE + (clampPercent(percent) * (100 - JOB_SHARE)) / 100);
+
 // --- session tracking -------------------------------------------------------
 // Containers seen alive in this tab. A deployment that was alive and then died
 // is surfaced as an error card; the history of failures before that isn't.
@@ -174,7 +187,7 @@ function jobItem(
   return {
     ...base,
     state: downloading ? "downloading" : "deploying",
-    progress: percent,
+    progress: jobProgress(percent),
     stageLabel: getStageLabel(progress),
     transfer: transfer.length > 0 ? transfer : undefined,
   };
@@ -261,9 +274,9 @@ function containerItem(
   return {
     ...base,
     state: "deploying",
-    progress: phase
-      ? Math.max(0, Math.min(100, Math.round(phase.progress)))
-      : null,
+    // once the container exists the deploy job's part is done, so the bar
+    // stays at least there until a warm-up phase is reported
+    progress: phase ? warmUpProgress(phase.progress) : JOB_SHARE,
     stageLabel: phase?.phase_label ?? "Warming up",
     transfer: transfer.length > 0 ? transfer : undefined,
   };
