@@ -154,14 +154,11 @@ export function ChipConfigStep({ onConfirm, placement, chipStatus }: ChipConfigS
         : false,
     [chipStatus]
   );
-  // Slots the "All Devices" choice sends: the full board for flexible models
-  // (card-pair grouped) and for a model that also allows a single-device default
-  // (e.g. Qwen3-Embedding-0.6B -- picking "All Devices" must actually select all
-  // slots so the parent's allSlotsSelected/force_full_board logic fires), or just
-  // the base slot for standard multi-chip-only models (backend allocates the rest).
+  // Slots the "All Devices" choice confirms: always the full board so every
+  // whole-board placement keeps consistent slot occupancy in the UI.
   const multiSlots = useMemo(
-    () => (isGrouped || allowsSingle ? fullBoardSlots(chipStatus?.total_slots ?? 4) : [0]),
-    [isGrouped, allowsSingle, chipStatus]
+    () => fullBoardSlots(chipStatus?.total_slots ?? 4),
+    [chipStatus]
   );
 
   const slotFree = useCallback(
