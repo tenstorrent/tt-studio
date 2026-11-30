@@ -10,7 +10,6 @@ import { Typography } from "@tenstorrent/vesper/typography";
 import { useIsResetting } from "@/src/hooks/useIsResetting";
 import { useRefresh } from "@/src/hooks/useRefresh";
 import { DEPLOYMENTS_PATH } from "@/src/routes/route-config";
-import type { DeviceResets } from "@/src/vesper/hooks/use-device-resets";
 import { ContainerLogsModal } from "@/src/vesper/components/container-logs-modal";
 import { EmptyPill } from "@/src/vesper/components/empty-pill";
 import { ResetHardwareModal } from "@/src/vesper/components/reset-hardware-modal";
@@ -20,36 +19,13 @@ import {
 } from "@/src/vesper/components/workflow-logs-modal";
 import {
   useHardware,
-  type HardwareCard,
   type HardwareDevice,
 } from "@/src/vesper/hooks/use-hardware";
-import { formatDeviceLabel } from "@/src/vesper/utils/models";
 import { CardGroup } from "./components/card-group";
 import {
   DetectingHardware,
   ResettingHardware,
 } from "./components/detecting-hardware";
-
-/** What a running reset covers, for the banner above the cards. */
-function describeReset(resets: DeviceResets, cards: HardwareCard[]) {
-  if (resets.board) {
-    return "A board reset is in progress. This takes about a minute or two.";
-  }
-  const devices = cards.flatMap((card) => card.devices);
-  const labels = devices
-    .filter((device) => device.status === "resetting")
-    .map((device) => formatDeviceLabel(device.index));
-  if (labels.length === 0) {
-    return "A device reset is in progress, which takes about a minute. Device readings return once it finishes.";
-  }
-  const which =
-    labels.length === 1
-      ? labels[0]
-      : `${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}`;
-  return labels.length < devices.length
-    ? `Resetting ${which}, which takes about a minute. The other devices keep running; their readings return once it finishes.`
-    : `Resetting ${which}, which takes about a minute. Device readings return once it finishes.`;
-}
 
 export default function HardwarePage() {
   const location = useLocation();
@@ -151,11 +127,6 @@ export default function HardwarePage() {
               cta={{ children: "Reset", onClick: () => openReset(null) }}
             >
               The board is in a bad state. Reset it before deploying a model.
-            </Admonition>
-          )}
-          {resetting && (
-            <Admonition variant="info" className="max-w-3xl w-full mx-auto">
-              {describeReset(hardware.resets, hardware.cards)}
             </Admonition>
           )}
           <div className="flex flex-wrap justify-center gap-x-vesper-16 gap-y-vesper-12">
