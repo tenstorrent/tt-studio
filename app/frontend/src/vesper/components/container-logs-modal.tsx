@@ -33,16 +33,8 @@ export function ContainerLogsModal({
 }) {
   const [tab, setTab] = useState("logs");
   const [reloadKey, setReloadKey] = useState(0);
-  const {
-    logs,
-    events,
-    metrics,
-    error,
-    isLoading,
-    filters,
-    setFilters,
-    filterLog,
-  } = useLogStream(open, containerId, reloadKey);
+  const { lines, metrics, error, isLoading, filters, setFilters, filterLog } =
+    useLogStream(open, containerId, reloadKey);
 
   const connecting = (
     <Typography
@@ -123,41 +115,21 @@ export function ContainerLogsModal({
               {error}
             </Admonition>
           )}
+          {/* one stream, in order: the backend's log/event split is a keyword
+              guess that puts nearly every line in events */}
           <TabsRoot variant="secondary" value={tab} onValueChange={setTab}>
             <TabsList>
               <TabTrigger value="logs">
-                {`Logs${logs.length ? ` (${logs.length})` : ""}`}
-              </TabTrigger>
-              <TabTrigger value="events">
-                {`Events${events.length ? ` (${events.length})` : ""}`}
+                {`Logs${lines.length ? ` (${lines.length})` : ""}`}
               </TabTrigger>
               <TabTrigger value="metrics">Metrics</TabTrigger>
             </TabsList>
             <TabPanel value="logs">
               <LogViewer
                 className="h-[52vh] pt-vesper-3"
-                lines={logs}
+                lines={lines}
                 filter={filterLog}
                 emptyState={isLoading ? connecting : undefined}
-              />
-            </TabPanel>
-            <TabPanel value="events">
-              <LogViewer
-                className="h-[52vh] pt-vesper-3"
-                lines={events}
-                filter={filterLog}
-                emptyState={
-                  isLoading ? (
-                    connecting
-                  ) : (
-                    <Typography
-                      variant="copy-sm"
-                      className="text-vesper-text-tertiary"
-                    >
-                      No events yet.
-                    </Typography>
-                  )
-                }
               />
             </TabPanel>
             <TabPanel value="metrics">
