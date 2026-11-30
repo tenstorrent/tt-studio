@@ -4,13 +4,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Admonition } from "@tenstorrent/vesper/admonition";
+import { Button } from "@tenstorrent/vesper/button";
+import { Modal } from "@tenstorrent/vesper/modal";
 import { StatusIndicator } from "@tenstorrent/vesper/status-indicator";
 import { Typography } from "@tenstorrent/vesper/typography";
 import { deleteModel } from "@/src/api/modelsDeployedApis";
 import { useModels } from "@/src/hooks/useModels";
 import { useRefresh } from "@/src/hooks/useRefresh";
 import { getErrorMessage } from "@/src/utils/errors";
-import { ControlledModal } from "@/src/vesper/components/controlled-modal";
 import { DeviceTag } from "@/src/vesper/components/device-tag";
 import { CHIP_STATUS_QUERY_KEY } from "@/src/vesper/hooks/use-chip-status";
 import { DISCOVERED_CONTAINERS_QUERY_KEY } from "@/src/vesper/hooks/use-external-occupants";
@@ -91,7 +92,7 @@ export function StopExternalContainerModal({
   const devices = shown?.deviceIds ?? [];
 
   return (
-    <ControlledModal
+    <Modal
       open={target !== null}
       onOpenChange={(open) => {
         if (!open) onClose();
@@ -115,25 +116,7 @@ export function StopExternalContainerModal({
               : "The container may still be running."
       }
       width={520}
-      buttons={
-        phase === "confirm"
-          ? [
-              { children: "Cancel", onClick: onClose },
-              {
-                children: "Stop container",
-                variant: "danger",
-                disabled: !!paused,
-                onClick: () => void stop(),
-              },
-            ]
-          : [
-              {
-                children: phase === "stopping" ? "Minimize" : "Close",
-                variant: "tertiary",
-                onClick: onClose,
-              },
-            ]
-      }
+      className="text-left"
     >
       <div className="flex flex-col gap-vesper-3 pt-vesper-2">
         {phase === "confirm" && paused && (
@@ -192,6 +175,27 @@ export function StopExternalContainerModal({
           </Admonition>
         )}
       </div>
-    </ControlledModal>
+      <div className="flex justify-end gap-vesper-6 mt-vesper-6">
+        {phase === "confirm" ? (
+          <>
+            <Button size="lg" variant="tertiary" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button
+              size="lg"
+              variant="danger"
+              disabled={!!paused}
+              onClick={() => void stop()}
+            >
+              Stop container
+            </Button>
+          </>
+        ) : (
+          <Button size="lg" variant="tertiary" onClick={onClose}>
+            {phase === "stopping" ? "Minimize" : "Close"}
+          </Button>
+        )}
+      </div>
+    </Modal>
   );
 }

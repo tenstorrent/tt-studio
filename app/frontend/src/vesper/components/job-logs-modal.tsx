@@ -4,9 +4,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { Admonition } from "@tenstorrent/vesper/admonition";
 import { Spinner } from "@tenstorrent/vesper/icons";
+import { Modal } from "@tenstorrent/vesper/modal";
 import { StatusIndicator } from "@tenstorrent/vesper/status-indicator";
 import { Typography } from "@tenstorrent/vesper/typography";
-import { ControlledModal } from "@/src/vesper/components/controlled-modal";
 import { LogLevelFilter } from "@/src/vesper/components/log-level-filter";
 import { LogViewer } from "@/src/vesper/components/log-viewer";
 import { useLogLevelFilter } from "@/src/vesper/hooks/use-log-level-filter";
@@ -72,7 +72,7 @@ export function JobLogsModal({
   const { filter, ...levelFilter } = useLogLevelFilter(lines);
 
   return (
-    <ControlledModal
+    <Modal
       open={open}
       onOpenChange={(next) => {
         if (!next) onClose();
@@ -84,48 +84,52 @@ export function JobLogsModal({
       }
       description="Recent output from the inference server for this deployment, before its container is running."
       width={1040}
-      maxHeight="90vh"
+      className="text-left"
     >
-      <div className="flex flex-col gap-vesper-4 pt-vesper-2">
-        <LogLevelFilter
-          {...levelFilter}
-          status={
-            logs.isPending ? (
-              <StatusIndicator state="queued" label="Loading" animated />
-            ) : live && !logs.isError ? (
-              <StatusIndicator state="ready" label="Live" animated />
-            ) : null
-          }
-        />
-        {logs.isError && (
-          <Admonition variant="danger" size="sm">
-            Couldn't load the logs: {logs.error.message}
-          </Admonition>
-        )}
-        <LogViewer
-          className="h-[52vh]"
-          lines={lines}
-          filter={filter}
-          emptyState={
-            logs.isPending ? (
-              <Typography
-                variant="label-sm-mono"
-                className="flex items-center gap-vesper-2 text-vesper-text-tertiary"
-              >
-                <Spinner className="w-4 h-4 animate-spin" />
-                Loading the deployment log…
-              </Typography>
-            ) : (
-              <Typography
-                variant="label-sm-mono"
-                className="text-vesper-text-tertiary"
-              >
-                No log output for this deployment yet.
-              </Typography>
-            )
-          }
-        />
+      {/* scrolls once the modal would outgrow 90vh; spans the modal's full
+          width so the scrollbar sits at its edge */}
+      <div className="-mx-vesper-6 px-vesper-6 overflow-y-auto max-h-[calc(90vh-8rem)]">
+        <div className="flex flex-col gap-vesper-4 pt-vesper-2">
+          <LogLevelFilter
+            {...levelFilter}
+            status={
+              logs.isPending ? (
+                <StatusIndicator state="queued" label="Loading" animated />
+              ) : live && !logs.isError ? (
+                <StatusIndicator state="ready" label="Live" animated />
+              ) : null
+            }
+          />
+          {logs.isError && (
+            <Admonition variant="danger" size="sm">
+              Couldn't load the logs: {logs.error.message}
+            </Admonition>
+          )}
+          <LogViewer
+            className="h-[52vh]"
+            lines={lines}
+            filter={filter}
+            emptyState={
+              logs.isPending ? (
+                <Typography
+                  variant="label-sm-mono"
+                  className="flex items-center gap-vesper-2 text-vesper-text-tertiary"
+                >
+                  <Spinner className="w-4 h-4 animate-spin" />
+                  Loading the deployment log…
+                </Typography>
+              ) : (
+                <Typography
+                  variant="label-sm-mono"
+                  className="text-vesper-text-tertiary"
+                >
+                  No log output for this deployment yet.
+                </Typography>
+              )
+            }
+          />
+        </div>
       </div>
-    </ControlledModal>
+    </Modal>
   );
 }

@@ -3,8 +3,9 @@
 
 import { useRef } from "react";
 import { Admonition } from "@tenstorrent/vesper/admonition";
+import { Button } from "@tenstorrent/vesper/button";
+import { Modal } from "@tenstorrent/vesper/modal";
 import { Typography } from "@tenstorrent/vesper/typography";
-import { ControlledModal } from "@/src/vesper/components/controlled-modal";
 import { useModelActionsPaused } from "@/src/vesper/hooks/use-model-actions-paused";
 import type { DeploymentItem } from "@/src/vesper/types";
 import { formatDeviceLabel } from "@/src/vesper/utils/models";
@@ -53,7 +54,7 @@ export function StopSolutionModal({
   const name = shown?.modelName ?? "this solution";
 
   return (
-    <ControlledModal
+    <Modal
       open={item !== null}
       onOpenChange={(open) => {
         if (!open) onClose();
@@ -61,18 +62,7 @@ export function StopSolutionModal({
       title={`Stop ${name}?`}
       description="Its running models will be stopped and their devices reset, and any deploys still in progress will be cancelled. Anything they're processing will be interrupted."
       width={520}
-      buttons={[
-        { children: "Cancel", onClick: onClose },
-        {
-          children: "Stop all",
-          variant: "danger",
-          disabled: blocked || members.length === 0,
-          onClick: () => {
-            if (item) onConfirm(item);
-            onClose();
-          },
-        },
-      ]}
+      className="text-left"
     >
       <div className="flex flex-col gap-vesper-3 pt-vesper-2">
         {blocked && (
@@ -102,6 +92,22 @@ export function StopSolutionModal({
           ))}
         </ul>
       </div>
-    </ControlledModal>
+      <div className="flex justify-end gap-vesper-6 mt-vesper-6">
+        <Button size="lg" variant="tertiary" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button
+          size="lg"
+          variant="danger"
+          disabled={blocked || members.length === 0}
+          onClick={() => {
+            if (item) onConfirm(item);
+            onClose();
+          }}
+        >
+          Stop all
+        </Button>
+      </div>
+    </Modal>
   );
 }

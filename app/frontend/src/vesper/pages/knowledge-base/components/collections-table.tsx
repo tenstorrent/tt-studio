@@ -14,12 +14,12 @@ import {
   Trash,
   Upload,
 } from "@tenstorrent/vesper/icons";
+import { Modal } from "@tenstorrent/vesper/modal";
 import { Skeleton } from "@tenstorrent/vesper/skeleton";
 import { addToast } from "@tenstorrent/vesper/toast";
 import { Tooltip } from "@tenstorrent/vesper/tooltip";
 import { Typography } from "@tenstorrent/vesper/typography";
 import { getErrorMessage } from "@/src/utils/errors";
-import { ControlledModal } from "@/src/vesper/components/controlled-modal";
 import { EmptyPill } from "@/src/vesper/components/empty-pill";
 import {
   ACCEPTED_FILES,
@@ -262,7 +262,7 @@ export function CollectionsTable({
           ))}
         </ul>
       )}
-      <ControlledModal
+      <Modal
         open={deleting !== null}
         onOpenChange={(open) => {
           if (!open && !pending) setDeleting(null);
@@ -270,17 +270,23 @@ export function CollectionsTable({
         title="Delete collection?"
         description={`"${deleting?.name ?? ""}" and every document in it will be removed from the knowledge base. Chats using it won't be able to retrieve from it anymore.`}
         width={480}
-        buttons={[
-          {
-            children: "Cancel",
-            disabled: pending,
-            onClick: () => setDeleting(null),
-          },
-          {
-            children: pending ? "Deleting" : "Delete",
-            variant: "danger",
-            disabled: pending,
-            onClick: async () => {
+        dismissible={!pending}
+        className="text-left"
+      >
+        <div className="flex justify-end gap-vesper-6">
+          <Button
+            size="lg"
+            variant="tertiary"
+            disabled={pending}
+            onClick={() => setDeleting(null)}
+          >
+            Cancel
+          </Button>
+          <Button
+            size="lg"
+            variant="danger"
+            disabled={pending}
+            onClick={async () => {
               if (!deleting) return;
               setPending(true);
               try {
@@ -296,10 +302,12 @@ export function CollectionsTable({
               } finally {
                 setPending(false);
               }
-            },
-          },
-        ]}
-      />
+            }}
+          >
+            {pending ? "Deleting" : "Delete"}
+          </Button>
+        </div>
+      </Modal>
     </div>
   );
 }

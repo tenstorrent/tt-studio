@@ -4,6 +4,8 @@
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Admonition } from "@tenstorrent/vesper/admonition";
+import { Button } from "@tenstorrent/vesper/button";
+import { Modal } from "@tenstorrent/vesper/modal";
 import {
   StatusIndicator,
   type StatusIndicatorState,
@@ -14,7 +16,6 @@ import { useModels } from "@/src/hooks/useModels";
 import { useRefresh } from "@/src/hooks/useRefresh";
 import { useDeviceState } from "@/src/hooks/useDeviceState";
 import { resetDeviceIdsForStop } from "@/src/utils/deviceIds";
-import { ControlledModal } from "@/src/vesper/components/controlled-modal";
 import { DeviceTag } from "@/src/vesper/components/device-tag";
 import {
   CHIP_STATUS_QUERY_KEY,
@@ -168,7 +169,7 @@ export function StopDeploymentModal({
   }, [resettingKey]);
 
   return (
-    <ControlledModal
+    <Modal
       open={item !== null}
       onOpenChange={(open) => {
         if (!open) handleClose();
@@ -182,27 +183,7 @@ export function StopDeploymentModal({
           : "Stopping the container, then resetting its devices. This can take up to a minute."
       }
       width={520}
-      buttons={
-        deleteStream.status === "idle"
-          ? [
-              { children: "Cancel", onClick: handleClose },
-              {
-                children: "Stop container",
-                variant: "danger",
-                disabled: !!paused,
-                onClick: () => {
-                  if (item?.containerId) deleteStream.start(item.containerId);
-                },
-              },
-            ]
-          : [
-              {
-                children: running ? "Minimize" : "Close",
-                variant: "tertiary",
-                onClick: handleClose,
-              },
-            ]
-      }
+      className="text-left"
     >
       <div className="flex flex-col gap-vesper-3 pt-vesper-2">
         {deleteStream.status === "idle" && paused && (
@@ -262,6 +243,29 @@ export function StopDeploymentModal({
           </>
         )}
       </div>
-    </ControlledModal>
+      <div className="flex justify-end gap-vesper-6 mt-vesper-6">
+        {deleteStream.status === "idle" ? (
+          <>
+            <Button size="lg" variant="tertiary" onClick={handleClose}>
+              Cancel
+            </Button>
+            <Button
+              size="lg"
+              variant="danger"
+              disabled={!!paused}
+              onClick={() => {
+                if (item?.containerId) deleteStream.start(item.containerId);
+              }}
+            >
+              Stop container
+            </Button>
+          </>
+        ) : (
+          <Button size="lg" variant="tertiary" onClick={handleClose}>
+            {running ? "Minimize" : "Close"}
+          </Button>
+        )}
+      </div>
+    </Modal>
   );
 }

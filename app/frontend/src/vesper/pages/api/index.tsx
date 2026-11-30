@@ -4,17 +4,18 @@
 import { useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import bash from "@shikijs/langs/bash";
-import javascript from "@shikijs/langs/javascript";
-import python from "@shikijs/langs/python";
-import typescript from "@shikijs/langs/typescript";
 import { Admonition } from "@tenstorrent/vesper/admonition";
 import { Badge, type BadgeVariant } from "@tenstorrent/vesper/badge";
-import { CodeBlock, type CodeBlockProps } from "@tenstorrent/vesper/code-block";
+import { CodeBlock } from "@tenstorrent/vesper/code-block";
 import { Select } from "@tenstorrent/vesper/select";
 import { Skeleton } from "@tenstorrent/vesper/skeleton";
 import { StatusIndicator } from "@tenstorrent/vesper/status-indicator";
-import { Tabs } from "@tenstorrent/vesper/tabs";
+import {
+  TabPanel,
+  TabsList,
+  TabsRoot,
+  TabTrigger,
+} from "@tenstorrent/vesper/tabs";
 import { Typography } from "@tenstorrent/vesper/typography";
 import type { APIInfo } from "@/src/components/ModelAPIInfo/useModelAPIInfo";
 import { DEPLOYMENTS_PATH } from "@/src/routes/route-config";
@@ -22,21 +23,7 @@ import { BackButton } from "@/src/vesper/components/back-button";
 import { CopyField } from "@/src/vesper/components/copy-field";
 import { ModelLogo } from "@/src/vesper/components/model-logo";
 import { useModelHealth } from "@/src/vesper/hooks/use-model-health";
-import {
-  getCodeExamples,
-  getEndpointRows,
-  type EndpointRow,
-  type ExampleLanguage,
-} from "./utils";
-
-type Lang = CodeBlockProps["lang"];
-// the app's hoisted shiki grammars are structurally what vesper expects
-const GRAMMARS: Record<ExampleLanguage, Lang> = {
-  bash: bash as unknown as Lang,
-  python: python as unknown as Lang,
-  typescript: typescript as unknown as Lang,
-  javascript: javascript as unknown as Lang,
-};
+import { getCodeExamples, getEndpointRows, type EndpointRow } from "./utils";
 
 const METHOD_VARIANT: Record<string, BadgeVariant> = {
   POST: "info",
@@ -114,7 +101,7 @@ function ExamplesTab({
           onValueChange={(value) => value && setName(value)}
         />
       )}
-      <CodeBlock key={example.name} lang={GRAMMARS[example.language]}>
+      <CodeBlock key={example.name} lang={example.language}>
         {example.code}
       </CodeBlock>
     </div>
@@ -190,22 +177,18 @@ export default function ApiPage() {
                 />
               )}
             </div>
-            <Tabs
-              value={tab}
-              onValueChange={setTab}
-              items={[
-                {
-                  value: "endpoints",
-                  label: "Endpoints",
-                  content: <EndpointsTab rows={rows} />,
-                },
-                {
-                  value: "examples",
-                  label: "Examples",
-                  content: <ExamplesTab examples={examples} />,
-                },
-              ]}
-            />
+            <TabsRoot value={tab} onValueChange={setTab}>
+              <TabsList>
+                <TabTrigger value="endpoints">Endpoints</TabTrigger>
+                <TabTrigger value="examples">Examples</TabTrigger>
+              </TabsList>
+              <TabPanel value="endpoints">
+                <EndpointsTab rows={rows} />
+              </TabPanel>
+              <TabPanel value="examples">
+                <ExamplesTab examples={examples} />
+              </TabPanel>
+            </TabsRoot>
           </>
         )}
       </div>

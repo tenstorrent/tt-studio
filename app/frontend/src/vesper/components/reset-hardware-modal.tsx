@@ -11,6 +11,7 @@ import {
   Link,
   Reset,
 } from "@tenstorrent/vesper/icons";
+import { Modal } from "@tenstorrent/vesper/modal";
 import {
   StatusIndicator,
   type StatusIndicatorState,
@@ -20,7 +21,6 @@ import { Typography } from "@tenstorrent/vesper/typography";
 import { cn } from "@/src/lib/utils";
 import { useIsResetting } from "@/src/hooks/useIsResetting";
 import { useModels } from "@/src/hooks/useModels";
-import { ControlledModal } from "@/src/vesper/components/controlled-modal";
 import { useDeployments } from "@/src/vesper/hooks/use-deployments";
 import { chipsForSlot } from "@/src/vesper/hooks/use-hardware";
 import { useChipStatus } from "@/src/vesper/hooks/use-chip-status";
@@ -350,7 +350,7 @@ export function ResetHardwareModal({
 
   return (
     <>
-      <ControlledModal
+      <Modal
         open={open && confirming === null}
         onOpenChange={(next) => {
           if (!next && confirming === null) {
@@ -361,134 +361,146 @@ export function ResetHardwareModal({
         title="Reset cards"
         description="Reset individually or all at once"
         width={640}
-        maxHeight={760}
-        buttons={
-          showBoardProgress
-            ? [
-                {
-                  children: reset.isRunning ? "Minimize" : "Done",
-                  variant: "tertiary",
-                  onClick: () => {
-                    onOpenChange(false);
-                    if (!reset.isRunning) reset.clear();
-                  },
-                },
-              ]
-            : [
-                {
-                  children: "Cancel",
-                  onClick: () => onOpenChange(false),
-                },
-                {
-                  children: "Reset all cards",
-                  variant: "danger",
-                  disabled: busy || units.length === 0,
-                  onClick: () => setConfirming("all"),
-                },
-              ]
-        }
+        className="text-left"
       >
-        <div className="flex flex-col gap-vesper-4 pt-vesper-2">
-          {resets.active && !reset.isRunning && (
-            <Admonition variant="info" size="sm">
-              {resettingLabel} Other resets are paused until it finishes, which
-              takes about {resets.board ? "a minute or two" : "a minute"}.
-            </Admonition>
-          )}
-          {stopInFlight && !resets.active && !reset.isRunning && (
-            <Admonition variant="info" size="sm">
-              A model is being stopped. Resets are paused until it finishes.
-            </Admonition>
-          )}
-          {!showBoardProgress && (
-            <>
-              {boardState === "BAD_STATE" && (
-                <Admonition variant="danger" size="sm">
-                  The board isn't responding. A reset is strongly recommended.
-                </Admonition>
-              )}
-              {boardState === "NOT_PRESENT" && (
-                <Admonition variant="danger" size="sm">
-                  No Tenstorrent device detected: /dev/tenstorrent wasn't found.
-                  Check the hardware connection.
-                </Admonition>
-              )}
-              {boardState === "HEALTHY" &&
-                !resets.active &&
-                !reset.isRunning && (
-                  <Admonition variant="success" size="sm" subtle>
-                    The board is healthy. A reset is available if you need it.
+        {/* scrolls once the modal would outgrow 760px or the viewport; spans the
+            modal's full width so the scrollbar sits at its edge */}
+        <div className="-mx-vesper-6 px-vesper-6 overflow-y-auto max-h-[calc(min(100vh-4rem,47.5rem)-12.5rem)]">
+          <div className="flex flex-col gap-vesper-4 pt-vesper-2">
+            {resets.active && !reset.isRunning && (
+              <Admonition variant="info" size="sm">
+                {resettingLabel} Other resets are paused until it finishes,
+                which takes about{" "}
+                {resets.board ? "a minute or two" : "a minute"}.
+              </Admonition>
+            )}
+            {stopInFlight && !resets.active && !reset.isRunning && (
+              <Admonition variant="info" size="sm">
+                A model is being stopped. Resets are paused until it finishes.
+              </Admonition>
+            )}
+            {!showBoardProgress && (
+              <>
+                {boardState === "BAD_STATE" && (
+                  <Admonition variant="danger" size="sm">
+                    The board isn't responding. A reset is strongly recommended.
                   </Admonition>
                 )}
-              <Admonition variant="danger" size="sm" subtle>
-                Warning: Resetting a chip will interrupt any ongoing processes
-                on that device.
-              </Admonition>
-              {units.length === 0 ? (
-                <Typography
-                  variant="copy-sm"
-                  className="text-vesper-text-secondary"
-                >
-                  No devices detected.
-                </Typography>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-vesper-4">
-                  {units.map((unit) => (
-                    <ResetUnitCard
-                      key={resetTargetKey(unit.target)}
-                      unit={unit}
-                      progress={reset.getProgress(unit.target)}
-                      resettingElsewhere={
-                        resets.board ||
-                        unit.slots.some((slot) => resets.slots.includes(slot))
-                      }
-                      disabled={busy}
-                      onReset={() => setConfirming(unit)}
-                    />
-                  ))}
-                </div>
-              )}
+                {boardState === "NOT_PRESENT" && (
+                  <Admonition variant="danger" size="sm">
+                    No Tenstorrent device detected: /dev/tenstorrent wasn't
+                    found. Check the hardware connection.
+                  </Admonition>
+                )}
+                {boardState === "HEALTHY" &&
+                  !resets.active &&
+                  !reset.isRunning && (
+                    <Admonition variant="success" size="sm" subtle>
+                      The board is healthy. A reset is available if you need it.
+                    </Admonition>
+                  )}
+                <Admonition variant="danger" size="sm" subtle>
+                  Warning: Resetting a chip will interrupt any ongoing processes
+                  on that device.
+                </Admonition>
+                {units.length === 0 ? (
+                  <Typography
+                    variant="copy-sm"
+                    className="text-vesper-text-secondary"
+                  >
+                    No devices detected.
+                  </Typography>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-vesper-4">
+                    {units.map((unit) => (
+                      <ResetUnitCard
+                        key={resetTargetKey(unit.target)}
+                        unit={unit}
+                        progress={reset.getProgress(unit.target)}
+                        resettingElsewhere={
+                          resets.board ||
+                          unit.slots.some((slot) => resets.slots.includes(slot))
+                        }
+                        disabled={busy}
+                        onReset={() => setConfirming(unit)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+            {showBoardProgress && (
+              <div className="flex flex-col gap-vesper-4">
+                <BoardResetStep
+                  label="Stop all deployed models"
+                  state={
+                    boardStep === "stopping"
+                      ? "active"
+                      : boardStep === "failed" && !reset.board.output
+                        ? "failed"
+                        : "done"
+                  }
+                />
+                <BoardResetStep
+                  label="Reset all devices"
+                  state={
+                    boardStep === "resetting"
+                      ? "active"
+                      : boardStep === "done"
+                        ? "done"
+                        : boardStep === "failed"
+                          ? "failed"
+                          : "pending"
+                  }
+                />
+                {reset.board.error && (
+                  <Admonition variant="danger" size="sm">
+                    {reset.board.error}
+                  </Admonition>
+                )}
+                {reset.board.output && (
+                  <pre className="max-h-48 overflow-auto rounded-vesper-1 p-vesper-3 font-vesper-mono text-xs whitespace-pre-wrap bg-vesper-tint-neutral-200 text-vesper-text-secondary">
+                    {reset.board.output}
+                  </pre>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="flex justify-end gap-vesper-6 mt-vesper-6">
+          {showBoardProgress ? (
+            <Button
+              size="lg"
+              variant="tertiary"
+              onClick={() => {
+                onOpenChange(false);
+                if (!reset.isRunning) reset.clear();
+              }}
+            >
+              {reset.isRunning ? "Minimize" : "Done"}
+            </Button>
+          ) : (
+            <>
+              <Button
+                size="lg"
+                variant="tertiary"
+                onClick={() => onOpenChange(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                size="lg"
+                variant="danger"
+                disabled={busy || units.length === 0}
+                onClick={() => setConfirming("all")}
+              >
+                Reset all cards
+              </Button>
             </>
           )}
-          {showBoardProgress && (
-            <div className="flex flex-col gap-vesper-4">
-              <BoardResetStep
-                label="Stop all deployed models"
-                state={
-                  boardStep === "stopping"
-                    ? "active"
-                    : boardStep === "failed" && !reset.board.output
-                      ? "failed"
-                      : "done"
-                }
-              />
-              <BoardResetStep
-                label="Reset all devices"
-                state={
-                  boardStep === "resetting"
-                    ? "active"
-                    : boardStep === "done"
-                      ? "done"
-                      : boardStep === "failed"
-                        ? "failed"
-                        : "pending"
-                }
-              />
-              {reset.board.error && (
-                <Admonition variant="danger" size="sm">
-                  {reset.board.error}
-                </Admonition>
-              )}
-              {reset.board.output && (
-                <pre className="max-h-48 overflow-auto rounded-vesper-1 p-vesper-3 font-vesper-mono text-xs whitespace-pre-wrap bg-vesper-tint-neutral-200 text-vesper-text-secondary">
-                  {reset.board.output}
-                </pre>
-              )}
-            </div>
-          )}
         </div>
-      </ControlledModal>
-      <ControlledModal
+      </Modal>
+      <Modal
         open={open && confirming !== null}
         onOpenChange={(next) => {
           if (!next) setConfirming(null);
@@ -496,14 +508,30 @@ export function ResetHardwareModal({
         title={confirmTitle}
         description={confirmDescription}
         width={500}
-        buttonsAlignment="fill"
-        buttons={[
-          { children: "Nevermind", onClick: () => setConfirming(null) },
-          {
-            children: "Reset",
-            variant: "danger",
-            disabled: busy,
-            onClick: () => {
+        className="text-left"
+      >
+        {busyReason && (
+          <div className="pt-vesper-2 mb-vesper-6">
+            <Admonition variant="info" size="sm">
+              {busyReason}
+            </Admonition>
+          </div>
+        )}
+        <div className="flex gap-vesper-6">
+          <Button
+            size="lg"
+            variant="tertiary"
+            className="w-full"
+            onClick={() => setConfirming(null)}
+          >
+            Nevermind
+          </Button>
+          <Button
+            size="lg"
+            variant="danger"
+            className="w-full"
+            disabled={busy}
+            onClick={() => {
               const target = confirming;
               setConfirming(null);
               if (target === "all") {
@@ -515,18 +543,12 @@ export function ResetHardwareModal({
                   if (ok) onResetFinished?.(target.slots);
                 });
               }
-            },
-          },
-        ]}
-      >
-        {busyReason && (
-          <div className="pt-vesper-2">
-            <Admonition variant="info" size="sm">
-              {busyReason}
-            </Admonition>
-          </div>
-        )}
-      </ControlledModal>
+            }}
+          >
+            Reset
+          </Button>
+        </div>
+      </Modal>
     </>
   );
 }

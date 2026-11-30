@@ -183,7 +183,7 @@ export function MainContent({
               // the same "Hey Quiet Box" hint on screen twice.
               <p
                 className={cn(
-                  "text-sm sm:text-base font-['Bricolage_Grotesque'] font-medium",
+                  "text-sm sm:text-base font-[family-name:'Bricolage_Grotesque'] font-medium",
                   theme === "dark" ? "text-gray-300" : "text-gray-600"
                 )}
               >

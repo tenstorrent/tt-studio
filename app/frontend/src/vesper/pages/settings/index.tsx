@@ -1,14 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { useState } from "react";
-import { TabItem, Tabs } from "@tenstorrent/vesper/tabs";
+import { useState, type ReactNode } from "react";
+import {
+  TabPanel,
+  TabsList,
+  TabsRoot,
+  TabTrigger,
+} from "@tenstorrent/vesper/tabs";
 import { Bug, Lock, Server } from "@tenstorrent/vesper/icons";
 import { Keys } from "./components/keys";
 import { BugReport } from "./components/bug-report";
 import { ServingBackend } from "./components/serving-backend";
 
-const TAB_ITEMS: TabItem[] = [
+const TAB_ITEMS: {
+  label: string;
+  value: string;
+  icon: ReactNode;
+  content: ReactNode;
+}[] = [
   {
     label: "Keys",
     value: "keys",
@@ -36,7 +46,20 @@ export default function SettingsPage() {
 
   return (
     <div className="px-vesper-4 py-vesper-16 w-full max-w-xl mx-auto text-left">
-      <Tabs items={TAB_ITEMS} value={activeTab} onValueChange={setActiveTab} />
+      <TabsRoot value={activeTab} onValueChange={setActiveTab}>
+        <TabsList>
+          {TAB_ITEMS.map((item) => (
+            <TabTrigger key={item.value} value={item.value} icon={item.icon}>
+              {item.label}
+            </TabTrigger>
+          ))}
+        </TabsList>
+        {TAB_ITEMS.map((item) => (
+          <TabPanel key={item.value} value={item.value}>
+            {item.content}
+          </TabPanel>
+        ))}
+      </TabsRoot>
     </div>
   );
 }

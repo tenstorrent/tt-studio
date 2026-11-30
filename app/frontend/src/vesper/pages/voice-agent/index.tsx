@@ -11,9 +11,11 @@ import {
 } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { Admonition } from "@tenstorrent/vesper/admonition";
+import { Button } from "@tenstorrent/vesper/button";
 import { IconButton } from "@tenstorrent/vesper/icon-button";
 import { Gear, Microphone, Spinner } from "@tenstorrent/vesper/icons";
 import { Select } from "@tenstorrent/vesper/select";
+import { Sheet } from "@tenstorrent/vesper/sheet";
 import { Switch } from "@tenstorrent/vesper/switch";
 import { TextArea } from "@tenstorrent/vesper/text-area";
 import { TextButton } from "@tenstorrent/vesper/text-button";
@@ -36,7 +38,6 @@ import {
 import { useAgentAvailability } from "@/src/hooks/useAgentAvailability";
 import { cn } from "@/src/lib/utils";
 import { getErrorMessage } from "@/src/utils/errors";
-import { ControlledSheet } from "@/src/vesper/components/controlled-modal";
 import { KnowledgeBasePicker } from "@/src/vesper/components/knowledge-base-picker";
 import { LevelMeter } from "@/src/vesper/components/level-meter";
 import { ModelLogo } from "@/src/vesper/components/model-logo";
@@ -409,97 +410,117 @@ export default function VoiceAgentPage() {
         )}
       </div>
 
-      <ControlledSheet
+      <Sheet
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
         title="Voice agent settings"
         description="Models used in the pipeline, and how the agent responds."
-        buttons={[{ children: "Done", onClick: () => setSettingsOpen(false) }]}
+        className="text-left"
       >
-        <div className="flex flex-col gap-vesper-6 py-vesper-2">
-          <ModelPicker
-            label="Speech-to-text"
-            models={stt.models}
-            isLoading={stt.isLoading}
-            value={stt.selected?.id ?? null}
-            onChange={stt.setSelectedId}
-            emptyText="No speech-to-text model is ready."
-          />
-          <ModelPicker
-            label="LLM"
-            models={llm.models}
-            isLoading={llm.isLoading}
-            value={llm.selected?.id ?? null}
-            onChange={llm.setSelectedId}
-            emptyText="No LLM is ready."
-          />
-          <ModelPicker
-            label="Text-to-speech"
-            models={tts.models}
-            isLoading={tts.isLoading}
-            value={tts.selected?.id ?? null}
-            onChange={tts.setSelectedId}
-            emptyText="No text-to-speech model is ready, so replies won't be spoken."
-          />
-          <label className="flex flex-col gap-vesper-2">
-            <Typography
-              as="span"
-              variant="label-sm"
-              className="text-vesper-text-secondary"
+        <div className="flex flex-col h-full">
+          {/* the settings scroll and the button stays in view; spans the
+              sheet's full width so the scrollbar sits at its edge */}
+          <div className="flex-1 min-h-0 -mx-vesper-6 px-vesper-6 overflow-y-auto">
+            <div className="flex flex-col gap-vesper-6 py-vesper-2">
+              <ModelPicker
+                label="Speech-to-text"
+                models={stt.models}
+                isLoading={stt.isLoading}
+                value={stt.selected?.id ?? null}
+                onChange={stt.setSelectedId}
+                emptyText="No speech-to-text model is ready."
+              />
+              <ModelPicker
+                label="LLM"
+                models={llm.models}
+                isLoading={llm.isLoading}
+                value={llm.selected?.id ?? null}
+                onChange={llm.setSelectedId}
+                emptyText="No LLM is ready."
+              />
+              <ModelPicker
+                label="Text-to-speech"
+                models={tts.models}
+                isLoading={tts.isLoading}
+                value={tts.selected?.id ?? null}
+                onChange={tts.setSelectedId}
+                emptyText="No text-to-speech model is ready, so replies won't be spoken."
+              />
+              <label className="flex flex-col gap-vesper-2">
+                <Typography
+                  as="span"
+                  variant="label-sm"
+                  className="text-vesper-text-secondary"
+                >
+                  Persona
+                </Typography>
+                <Select
+                  aria-label="Persona preset"
+                  placeholder="Custom"
+                  options={VOICE_PROMPT_PRESETS.map((p) => ({
+                    value: p.id,
+                    label: p.label,
+                  }))}
+                  value={
+                    VOICE_PROMPT_PRESETS.find((p) => p.prompt === systemPrompt)
+                      ?.id ?? null
+                  }
+                  onValueChange={(id) => {
+                    const preset = VOICE_PROMPT_PRESETS.find(
+                      (p) => p.id === id
+                    );
+                    if (preset) {
+                      setSystemPrompt(preset.prompt);
+                      saveVoiceSystemPrompt(preset.prompt);
+                    }
+                  }}
+                />
+              </label>
+              <label className="flex flex-col gap-vesper-2">
+                <Typography
+                  as="span"
+                  variant="label-sm"
+                  className="text-vesper-text-secondary"
+                >
+                  System prompt
+                </Typography>
+                <TextArea
+                  aria-label="System prompt"
+                  height={160}
+                  value={systemPrompt}
+                  onChange={(e) => {
+                    setSystemPrompt(e.target.value);
+                    saveVoiceSystemPrompt(e.target.value);
+                  }}
+                />
+                <Typography
+                  variant="copy-xs"
+                  className="text-vesper-text-tertiary"
+                >
+                  Use {"{model_name}"} and {"{user_name}"} to fill in details
+                  per turn.
+                </Typography>
+              </label>
+              {isAgentAvailable && (
+                <Switch
+                  label="Web search agent"
+                  checked={searchAgent}
+                  onChange={(e) => setSearchAgent(e.target.checked)}
+                />
+              )}
+            </div>
+          </div>
+          <div className="flex justify-end pt-vesper-6">
+            <Button
+              size="lg"
+              variant="contrast"
+              onClick={() => setSettingsOpen(false)}
             >
-              Persona
-            </Typography>
-            <Select
-              aria-label="Persona preset"
-              placeholder="Custom"
-              options={VOICE_PROMPT_PRESETS.map((p) => ({
-                value: p.id,
-                label: p.label,
-              }))}
-              value={
-                VOICE_PROMPT_PRESETS.find((p) => p.prompt === systemPrompt)
-                  ?.id ?? null
-              }
-              onValueChange={(id) => {
-                const preset = VOICE_PROMPT_PRESETS.find((p) => p.id === id);
-                if (preset) {
-                  setSystemPrompt(preset.prompt);
-                  saveVoiceSystemPrompt(preset.prompt);
-                }
-              }}
-            />
-          </label>
-          <label className="flex flex-col gap-vesper-2">
-            <Typography
-              as="span"
-              variant="label-sm"
-              className="text-vesper-text-secondary"
-            >
-              System prompt
-            </Typography>
-            <TextArea
-              aria-label="System prompt"
-              height={160}
-              value={systemPrompt}
-              onChange={(e) => {
-                setSystemPrompt(e.target.value);
-                saveVoiceSystemPrompt(e.target.value);
-              }}
-            />
-            <Typography variant="copy-xs" className="text-vesper-text-tertiary">
-              Use {"{model_name}"} and {"{user_name}"} to fill in details per
-              turn.
-            </Typography>
-          </label>
-          {isAgentAvailable && (
-            <Switch
-              label="Web search agent"
-              checked={searchAgent}
-              onChange={(e) => setSearchAgent(e.target.checked)}
-            />
-          )}
+              Done
+            </Button>
+          </div>
         </div>
-      </ControlledSheet>
+      </Sheet>
     </div>
   );
 }
