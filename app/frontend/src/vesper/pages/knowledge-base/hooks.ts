@@ -140,9 +140,17 @@ export function useKnowledgeBaseActions() {
   const removeCollection = useCallback(
     async (collectionName: string) => {
       await deleteCollection({ collectionName });
-      refresh(collectionName);
+      // The collection is gone: drop its row now. Its documents aren't
+      // refreshed (that would ask for a collection that no longer exists, a
+      // 500, while its row was still on screen); with the row gone nothing
+      // uses them, and an upload to a new collection of that name refreshes
+      // them anyway.
+      queryClient.setQueryData<Collection[]>(COLLECTIONS_QUERY_KEY, (prev) =>
+        prev?.filter((c) => c.name !== collectionName)
+      );
+      refresh();
     },
-    [refresh]
+    [queryClient, refresh]
   );
 
   return { uploadFile, uploadToCollection, removeCollection };
