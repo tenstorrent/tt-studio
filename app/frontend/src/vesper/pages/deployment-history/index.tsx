@@ -34,13 +34,72 @@ const COLUMNS = [
   "Port",
 ];
 
+const MONO_STATUS =
+  "[&_.vesper-status-indicator-label]:font-vesper-mono [&_.vesper-status-indicator-label]:text-xs";
+
+/** Why a deployment ended badly, or `null` if it didn't. */
+function failureOf(
+  record: DeploymentHistoryRecord
+): { reason: string; details: string | null } | null {
+  if (record.failure_reason === "hf_auth") {
+    return {
+      reason:
+        record.failure_message ??
+        "Your Hugging Face token doesn't have access to this model's weights.",
+      details: null,
+    };
+  }
+  if (record.failure_reason === "hf_model_not_found") {
+    return {
+      reason:
+        record.failure_message ??
+        "The model repository wasn't found on Hugging Face.",
+      details: null,
+    };
+  }
+  // the backend's own account of what went wrong, e.g. a container's last
+  // error lines or why a deploy job failed, goes in the details
+  if (diedUnexpectedly(record)) {
+    return {
+      reason:
+        "The container exited without being stopped. This may be an out-of-memory error, a crash, or a hardware issue.",
+      details: record.failure_message,
+    };
+  }
+  // a deploy that never got going and was cleaned up
+  if (record.status === "failed") {
+    return {
+      reason: "The deployment didn't finish starting, so it was cleaned up.",
+      details: record.failure_message,
+    };
+  }
+  // a deploy job that failed, e.g. its container name or devices were taken
+  if (
+    record.status === "stopped" &&
+    !record.stopped_by_user &&
+    record.failure_message
+  ) {
+    return {
+      reason: "The deployment failed to start.",
+      details: record.failure_message,
+    };
+  }
+  return null;
+}
+
 function DeploymentStatus({ record }: { record: DeploymentHistoryRecord }) {
   if (record.status === "running") {
     return (
+      <StatusIndicator className={MONO_STATUS} state="ready" label="Active" />
+    );
+  }
+  if (record.status === "starting") {
+    return (
       <StatusIndicator
-        className="[&_.vesper-status-indicator-label]:font-vesper-mono [&_.vesper-status-indicator-label]:text-xs"
-        state="ready"
-        label="Active"
+        className={MONO_STATUS}
+        state="progress"
+        label="Deploying"
+        animated
       />
     );
   }
@@ -48,23 +107,15 @@ function DeploymentStatus({ record }: { record: DeploymentHistoryRecord }) {
     return <Tag size="sm">Terminated</Tag>;
   }
 
-  let reason: string | null = null;
-  let details: string | null = null;
-  if (record.failure_reason === "hf_auth") {
-    reason =
-      record.failure_message ??
-      "Your Hugging Face token doesn't have access to this model's weights.";
-  } else if (record.failure_reason === "hf_model_not_found") {
-    reason =
-      record.failure_message ??
-      "The model repository wasn't found on Hugging Face.";
-  } else if (diedUnexpectedly(record)) {
-    reason =
-      "The container exited without being stopped. This may be an out-of-memory error, a crash, or a hardware issue.";
-    // the backend's own account of the exit, e.g. its last error lines
-    details = record.failure_message;
+  const failure = failureOf(record);
+  if (!failure) {
+    // stopped with nothing recorded about why, or a status we don't know
+    const label = record.status
+      ? record.status.charAt(0).toUpperCase() + record.status.slice(1)
+      : "Unknown";
+    return <Tag size="sm">{label}</Tag>;
   }
-  if (!reason) return <Tag size="sm">{record.status}</Tag>;
+  const { reason, details } = failure;
 
   // no access to the weights: the tag opens the model's Hugging Face page,
   // where access is requested
