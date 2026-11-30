@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Admonition } from "@tenstorrent/vesper/admonition";
 import { Button } from "@tenstorrent/vesper/button";
 import {
@@ -19,13 +20,18 @@ import {
 import { TextButton } from "@tenstorrent/vesper/text-button";
 import { Typography } from "@tenstorrent/vesper/typography";
 import { cn } from "@/src/lib/utils";
+import { fetchDeployments } from "@/src/api/modelsDeployedApis";
 import { useIsResetting } from "@/src/hooks/useIsResetting";
 import { useModels } from "@/src/hooks/useModels";
 import { useDeployments } from "@/src/vesper/hooks/use-deployments";
 import { chipsForSlot } from "@/src/vesper/hooks/use-hardware";
 import { useChipStatus } from "@/src/vesper/hooks/use-chip-status";
 import { useDeviceResets } from "@/src/vesper/hooks/use-device-resets";
-import { externalOccupantOf } from "@/src/vesper/hooks/use-external-occupants";
+import {
+  externalOccupantOf,
+  getExternalOccupants,
+  type ExternalOccupant,
+} from "@/src/vesper/hooks/use-external-occupants";
 import { useDeviceState } from "@/src/hooks/useDeviceState";
 import {
   resetTargetKey,
@@ -63,14 +69,13 @@ function useResetUnits(): { units: ResetUnit[]; prefix: string } {
     const current = deviceState?.devices ?? [];
     const chips = current.length > 0 ? current : lastKnownDevices;
     const prefix = totalSlots < chips.length ? "C" : "D";
+    // a chip's own type (e.g. p300c), never the board's name (P300x2); none
+    // until a chip has been read
     const boardTypeForSlots = (slots: number[]) => {
       const chip = chips.find((c) =>
         chipsForSlot(slots[0], chipStatus, chips.length).includes(c.index)
       );
-      return (chip?.board_type ?? deviceState?.board_type ?? "").replace(
-        /\s+[LR]$/i,
-        ""
-      );
+      return (chip?.board_type ?? "").replace(/\s+[LR]$/i, "");
     };
 
     const units: ResetUnit[] = [];
@@ -277,6 +282,57 @@ function ResetUnitCard({
 }
 
 /**
+ * What a reset does to containers TT-Studio didn't start that hold the devices
+ * being reset. Reset all stops every model server it finds, including ones
+ * TT-Studio didn't start; any other container keeps running while its devices
+ * are reset under it. A single device's reset never stops anything.
+ */
+function OutsideContainersNotice({
+  occupants,
+  prefix,
+  stoppedNames,
+}: {
+  occupants: ExternalOccupant[];
+  prefix: string;
+  /** Containers the reset stops, or `null` while that isn't known */
+  stoppedNames: ReadonlySet<string> | null;
+}) {
+  if (occupants.length === 0) return null;
+  const outcome = (occupant: ExternalOccupant) => {
+    const several = occupant.deviceIds.length > 1;
+    if (!stoppedNames)
+      return `will lose ${several ? "its devices" : "its device"}.`;
+    if (stoppedNames.has(occupant.name)) return "will be stopped and removed.";
+    return `keeps running, but ${several ? "its devices are" : "its device is"} reset under it.`;
+  };
+  return (
+    <Admonition variant="warning" size="sm">
+      <div className="flex flex-col gap-vesper-2">
+        <span>
+          {occupants.length === 1 ? "A container" : "Containers"} TT-Studio
+          didn't start {occupants.length === 1 ? "is" : "are"} using{" "}
+          {occupants.length === 1 ? "a device" : "devices"} that will be reset:
+        </span>
+        <ul className="flex flex-col gap-vesper-1 list-disc pl-vesper-5">
+          {occupants.map((occupant) => (
+            <li key={occupant.name}>
+              <span className="font-vesper-mono break-all">
+                {occupant.name}
+              </span>{" "}
+              on{" "}
+              {occupant.deviceIds
+                .map((slot) => formatDeviceLabel(slot, prefix))
+                .join(", ")}{" "}
+              {outcome(occupant)}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </Admonition>
+  );
+}
+
+/**
  * Resets devices individually or the whole board at once. Every reset is
  * confirmed first, since it interrupts anything running on those devices.
  */
@@ -301,6 +357,44 @@ export function ResetHardwareModal({
   // a model's stop resets its devices as its last step; let it finish first
   const { isDeleteInFlight: stopInFlight } = useModels();
   const [confirming, setConfirming] = useState<ResetUnit | "all" | null>(null);
+
+  // containers TT-Studio didn't start that hold devices; a reset affects them
+  // too, so the confirmation names them
+  const { chipStatus } = useChipStatus();
+  const outsideOccupants = useMemo(
+    () => getExternalOccupants(chipStatus),
+    [chipStatus]
+  );
+  // Reset all stops every container the deployments endpoint lists: TT-Studio's
+  // own, and model servers it didn't start (listed as `docker_only`)
+  const resetAllStops = useQuery({
+    queryKey: ["reset-all-outside-stops"],
+    queryFn: async () =>
+      (await fetchDeployments())
+        .filter((d) => d.source === "docker_only")
+        .map((d) => (d.name ?? "").replace(/^\//, "")),
+    enabled: open && confirming === "all" && outsideOccupants.length > 0,
+    staleTime: 0,
+  });
+  const outsideNotice =
+    confirming === "all" ? (
+      <OutsideContainersNotice
+        occupants={outsideOccupants}
+        prefix={prefix}
+        stoppedNames={
+          resetAllStops.isSuccess ? new Set(resetAllStops.data) : null
+        }
+      />
+    ) : confirming?.externalOccupant ? (
+      <OutsideContainersNotice
+        occupants={[
+          { name: confirming.externalOccupant, deviceIds: confirming.slots },
+        ]}
+        prefix={prefix}
+        // resetting one device stops nothing
+        stoppedNames={new Set()}
+      />
+    ) : null;
 
   // open straight into the confirmation for a specific device
   useEffect(() => {
@@ -512,11 +606,14 @@ export function ResetHardwareModal({
         width={500}
         className="text-left"
       >
-        {busyReason && (
-          <div className="pt-vesper-2 mb-vesper-6">
-            <Admonition variant="info" size="sm">
-              {busyReason}
-            </Admonition>
+        {(busyReason || outsideNotice) && (
+          <div className="flex flex-col gap-vesper-3 pt-vesper-2 mb-vesper-6">
+            {outsideNotice}
+            {busyReason && (
+              <Admonition variant="info" size="sm">
+                {busyReason}
+              </Admonition>
+            )}
           </div>
         )}
         <div className="flex gap-vesper-6">
