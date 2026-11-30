@@ -50,7 +50,7 @@ import LogsPage from "../pages/LogsPage";
 import ObjectDetectionPage from "../pages/ObjectDetectionPage";
 import FaceRecognitionPage from "../pages/FaceRecognitionPage";
 import DeployedHomePage from "../pages/DeployedHomePage";
-import NotFoundPage from "../pages/404Page";
+import NotFoundPage from "@/src/vesper/pages/not-found";
 import RagAdminPage from "../pages/RagAdminPage";
 import ImageGenPage from "../pages/ImageGenPage";
 import VoiceAgentPage from "@/src/vesper/pages/voice-agent";
