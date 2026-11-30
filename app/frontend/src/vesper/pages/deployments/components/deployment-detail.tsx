@@ -271,6 +271,9 @@ export function DeploymentDetail({
     item.state === "download-failed" || item.state === "deploy-failed";
   // the container is on its way out; there's nothing left to do with it
   const stopping = item.state === "stopping";
+  // A failed deploy never got a container and a broken one can't serve, so
+  // neither will have a demo or an API; only show those where they will be
+  const willServe = !failed && item.state !== "error";
   // a container's logs, a dead container's workflow log, or the deploy job's
   const canOpenLogs =
     !stopping && (!!item.containerId || !!item.historyId || !!item.jobId);
@@ -332,7 +335,7 @@ export function DeploymentDetail({
 
         <DevicesPanel deviceIds={item.deviceIds} pending={!item.containerId} />
 
-        {(inFlight || failed) && (
+        {inFlight && (
           <Button
             type="button"
             size="md"
@@ -345,18 +348,20 @@ export function DeploymentDetail({
         )}
 
         <div className="flex gap-vesper-3">
-          <Button
-            type="button"
-            size="sm"
-            variant="tertiary"
-            className="flex-1"
-            disabled={!item.containerId || item.state === "error" || stopping}
-            onClick={() =>
-              navigate(`/api-info/${encodeURIComponent(item.containerId!)}`)
-            }
-          >
-            API
-          </Button>
+          {willServe && (
+            <Button
+              type="button"
+              size="sm"
+              variant="tertiary"
+              className="flex-1"
+              disabled={!item.containerId || stopping}
+              onClick={() =>
+                navigate(`/api-info/${encodeURIComponent(item.containerId!)}`)
+              }
+            >
+              API
+            </Button>
+          )}
           <Button
             type="button"
             size="sm"
@@ -367,30 +372,33 @@ export function DeploymentDetail({
           >
             Logs
           </Button>
-          {inFlight || failed ? (
+          {/* a failed deploy is dismissed from its failure panel */}
+          {inFlight ? (
             <Button
               type="button"
               size="sm"
               variant="tertiary"
               className="flex-1"
               iconLeft={<ErrorIcon />}
-              disabled={!failed && paused && !!item.containerId}
-              onClick={failed ? onDismiss : onCancel}
+              disabled={paused && !!item.containerId}
+              onClick={onCancel}
             >
-              {failed ? "Dismiss" : "Cancel"}
+              Cancel
             </Button>
           ) : (
-            <Button
-              type="button"
-              size="sm"
-              variant="tertiary"
-              className="shrink-0 whitespace-nowrap"
-              iconLeft={<ErrorIcon />}
-              disabled={!item.containerId || item.dead || paused || stopping}
-              onClick={onStop}
-            >
-              {stopping ? "Stopping…" : "Stop container"}
-            </Button>
+            !failed && (
+              <Button
+                type="button"
+                size="sm"
+                variant="tertiary"
+                className="shrink-0 whitespace-nowrap"
+                iconLeft={<ErrorIcon />}
+                disabled={!item.containerId || item.dead || paused || stopping}
+                onClick={onStop}
+              >
+                {stopping ? "Stopping…" : "Stop container"}
+              </Button>
+            )
           )}
         </div>
 
