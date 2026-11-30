@@ -20,13 +20,16 @@ from shared_config.backend_config import backend_config
 from shared_config.logger_config import get_logger
 from shared_config.model_config import model_implmentations
 from shared_config.model_type_config import ModelTypes
+from shared_config.training_volume import (
+    TRAINING_VOLUME_SUBDIR,
+    ensure_training_volume_dir,
+)
 from shared_config.user_config import get_tts_api_key
 
 logger = get_logger(__name__)
 
 PROXY_TIMEOUT = 120
 
-TRAINING_VOLUME_SUBDIR = "training_volume"
 CUSTOM_DATASETS_SUBDIR = os.path.join(TRAINING_VOLUME_SUBDIR, "custom_datasets")
 MAX_DATASET_UPLOAD_BYTES = 200 * 1024 * 1024
 MAX_DATASET_PREVIEW_BYTES = 25 * 1024 * 1024
@@ -242,10 +245,18 @@ def _deployments_serving_job(job_id):
 def _custom_datasets_dir():
     """Container-internal path to the custom-datasets directory (created if absent).
 
-    Only the backend touches this dir: uploads land here and are copied into the
-    training volume by ``_stage_custom_dataset``. Neither the host user nor the
-    training container reads it, so it stays owner-only.
+    The parent ``training_volume`` directory is shared with the host user and
+    training container (uid 1000), so it must keep sticky world-writable
+    ``0o1777`` permissions regardless of whether this endpoint or a trainer
+    deploy creates it first. Only the backend touches ``custom_datasets`` itself
+    (uploads land here and are copied into the container volume by
+    ``_stage_custom_dataset``), so it stays owner-only.
     """
+    ensure_training_volume_dir(
+        backend_config.persistent_storage_volume,
+        log=logger,
+    )
+
     internal_dir = os.path.join(
         backend_config.persistent_storage_volume, CUSTOM_DATASETS_SUBDIR
     )

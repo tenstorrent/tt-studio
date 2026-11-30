@@ -338,3 +338,134 @@ class TestDevModeSubprocess(TestCase):
         self.assertNotEqual(return_code, 0)
         dumps = self._dump_lines()
         self.assertEqual(len(dumps), 2)  # exactly one retry, not zero, not a loop
+
+    def test_explicit_host_volume_is_not_stripped_and_skips_fallback_retry(self):
+        initial_argv = [
+            "run.py", "--model", "TestModel", "--dev-mode", "--docker-server",
+            "--host-volume", "/fake/training_volume",
+        ]
+        env_vars = {
+            "AUTOMATIC_HOST_SETUP": "True",
+            "FAKE_RUN_DUMP_PATH": str(self.dump_path),
+            "FAKE_RUN_FAIL_ON_HOST_VOLUME": "1",
+        }
+        request = SimpleNamespace(
+            skip_system_sw_validation=False,
+            host_volume="/fake/training_volume",
+        )
+
+        return_code, _ = self.api._run_dev_mode_job(
+            self.job_id, initial_argv, self.artifact_dir, env_vars, request, self.run_logger
+        )
+
+        self.assertNotEqual(return_code, 0)
+        dumps = self._dump_lines()
+        self.assertEqual(len(dumps), 1)
+        self.assertIn("--host-volume", dumps[0]["argv"])
+
+    def test_build_retry_argv_preserves_explicit_host_volume(self):
+        argv = [
+            "run.py", "--model", "TestModel",
+            "--host-volume", "/fake/training_volume",
+            "--host-hf-cache", "/fake/hf",
+        ]
+        request = SimpleNamespace(
+            skip_system_sw_validation=False,
+            host_volume="/fake/training_volume",
+        )
+
+        retry_argv, _ = self.api._build_retry_argv_and_reason(argv, request)
+
+        self.assertIn("--host-volume", retry_argv)
+        self.assertIn("/fake/training_volume", retry_argv)
+        self.assertNotIn("--host-hf-cache", retry_argv)
+
+    def test_in_process_explicit_host_volume_exception_skips_retry(self):
+        initial_argv = [
+            "run.py", "--model", "TestModel", "--docker-server",
+            "--host-volume", "/fake/training_volume",
+        ]
+        request = SimpleNamespace(
+            skip_system_sw_validation=False,
+            host_volume="/fake/training_volume",
+        )
+        calls = []
+
+        def _fake_execute(argv):
+            calls.append(list(argv))
+            raise ValueError("cannot chmod root-owned host volume")
+
+        with self.assertRaises(ValueError):
+            self.api._run_in_process_job(
+                self.job_id, initial_argv, self.artifact_dir, request, _fake_execute
+            )
+
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--host-volume", calls[0])
+
+    def test_in_process_explicit_host_volume_nonzero_exit_skips_retry(self):
+        initial_argv = [
+            "run.py", "--model", "TestModel", "--docker-server",
+            "--host-volume", "/fake/training_volume",
+        ]
+        request = SimpleNamespace(
+            skip_system_sw_validation=False,
+            host_volume="/fake/training_volume",
+        )
+        calls = []
+
+        def _fake_execute(argv):
+            calls.append(list(argv))
+            return 1, None
+
+        return_code, _ = self.api._run_in_process_job(
+            self.job_id, initial_argv, self.artifact_dir, request, _fake_execute
+        )
+
+        self.assertEqual(return_code, 1)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--host-volume", calls[0])
+
+    def test_in_process_auto_host_volume_exception_retries_once_without_host_volume(self):
+        initial_argv = [
+            "run.py", "--model", "TestModel", "--docker-server",
+            "--host-volume", "/fake/qwen_preloaded",
+        ]
+        request = SimpleNamespace(skip_system_sw_validation=False)
+        calls = []
+
+        def _fake_execute(argv):
+            calls.append(list(argv))
+            if "--host-volume" in argv:
+                raise ValueError("bad auto host volume")
+            return 0, None
+
+        return_code, _ = self.api._run_in_process_job(
+            self.job_id, initial_argv, self.artifact_dir, request, _fake_execute
+        )
+
+        self.assertEqual(return_code, 0)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("--host-volume", calls[0])
+        self.assertNotIn("--host-volume", calls[1])
+
+    def test_in_process_exception_retry_nonzero_does_not_retry_twice(self):
+        initial_argv = [
+            "run.py", "--model", "TestModel", "--docker-server",
+            "--host-volume", "/fake/qwen_preloaded",
+        ]
+        request = SimpleNamespace(skip_system_sw_validation=False)
+        calls = []
+
+        def _fake_execute(argv):
+            calls.append(list(argv))
+            if len(calls) == 1:
+                raise ValueError("first attempt failed")
+            return 1, None
+
+        return_code, _ = self.api._run_in_process_job(
+            self.job_id, initial_argv, self.artifact_dir, request, _fake_execute
+        )
+
+        self.assertEqual(return_code, 1)
+        self.assertEqual(len(calls), 2)
