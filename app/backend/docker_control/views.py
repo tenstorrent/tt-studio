@@ -211,9 +211,9 @@ def _lookup_deployment_device_ids(container_id):
                 continue
         raw_device = getattr(deployment, "device", None)
         device_name = raw_device.strip().lower() if isinstance(raw_device, str) else ""
-        if device_name in _WHOLE_BOARD_MESH_DEVICES and len(normalized) <= 1:
+        if device_name in _WHOLE_BOARD_MESH_DEVICES:
             board_slots = ChipSlotAllocator().total_slots
-            if board_slots > len(normalized):
+            if board_slots > 1:
                 return list(range(board_slots))
         if normalized:
             return normalized
