@@ -49,6 +49,8 @@ export interface Model {
    *  with profiles is placed by them (see placementFor). */
   profiles?: ServeProfile[];
   profile?: string;
+  /** True when backend deploys this model across the full board even if chips_required is 1. */
+  deploys_whole_board?: boolean;
   /** Why no TT Studio page drives the model, when none does (deploy only). */
   no_page_reason?: string | null;
 }
@@ -222,6 +224,7 @@ export default function StepperDemo() {
   const boardType = effectiveChipStatus?.board_type;
   const selectedProfiles = selectedModelRow?.profiles;
   const preferredProfile = selectedModelRow?.profile;
+  const deploysWholeBoardFlag = selectedModelRow?.deploys_whole_board;
   const hasProfiles = (selectedProfiles?.length ?? 0) > 0;
   const placementModel = useMemo(
     () => ({
@@ -230,6 +233,7 @@ export default function StepperDemo() {
       model_type: selectedModelType,
       profiles: selectedProfiles,
       profile: preferredProfile,
+      deploys_whole_board: deploysWholeBoardFlag,
     }),
     [
       selectedModelName,
@@ -238,6 +242,7 @@ export default function StepperDemo() {
       selectedModelType,
       selectedProfiles,
       preferredProfile,
+      deploysWholeBoardFlag,
     ]
   );
   // Supported device configurations for the selected model (single source of truth).
@@ -562,7 +567,12 @@ export default function StepperDemo() {
       // Find the model by name — exact match first, then a unique substring
       // match, mirroring the CLI's resolve_model_id so both paths behave alike.
       const response = await axios.get("/docker-api/get_containers/");
-      const models: { id: string; name: string; chips_required?: number }[] = response.data;
+      const models: {
+        id: string;
+        name: string;
+        chips_required?: number;
+        deploys_whole_board?: boolean;
+      }[] = response.data;
       const needle = modelName.toLowerCase();
       let model = models.find((m) => m.name.toLowerCase() === needle);
       if (!model) {

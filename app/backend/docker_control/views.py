@@ -409,6 +409,11 @@ class ContainersView(APIView):
                 "current_board": current_board,
                 "status": impl.status,
                 "chips_required": chips_required,
+                "deploys_whole_board": bool(
+                    current_board != "unknown"
+                    and impl.model_type != ModelTypes.TRAINING
+                    and deploys_whole_board(impl, current_board)
+                ),
                 # Lets the UI pre-flight the HF gate before attempting a deploy.
                 "hf_model_id": impl.hf_model_id,
                 "source": launchers.INFERENCE_SERVER,
@@ -820,12 +825,13 @@ class DeployView(APIView):
             impl = model_implmentations[impl_id]
             chips_required = infer_chips_required(impl.device_configurations)
             board_type = detect_board_type()
-            # Media models (e.g. FLUX) can be inferred as single-chip yet deploy across
-            # a whole multi-chip board because they have no single-chip spec for the
-            # board's constituent chip. The inference server then claims the full mesh,
-            # so we must reserve and record every slot — even when device_id=0 was sent.
+            # Catalog models (e.g. FLUX on Blackhole/Wormhole meshes, or Qwen2.5-7B on
+            # N150X4) can be inferred as single-chip yet deploy across a whole
+            # multi-chip board because they have no single-chip spec for the board's
+            # constituent chip. The inference server then claims the full mesh, so we
+            # must reserve and record every slot — even when device_id=0 was sent.
             mesh_whole_board = (
-                impl.model_type not in (ModelTypes.CHAT, ModelTypes.TRAINING)
+                impl.model_type != ModelTypes.TRAINING
                 and chips_required == 1
                 and deploys_whole_board(impl, board_type)
             )
@@ -1011,9 +1017,10 @@ class DeployView(APIView):
                     device = "p300x2"
                     inference_device_id = None
                 else:
-                    if chips_required > 1 or use_whole_board_deploy:
-                        # Genuinely multi-chip model, or a single-chip model deploying
-                        # across a whole Wormhole mesh board — use the board-level device.
+                    if chips_required > 1 or use_whole_board_deploy or mesh_whole_board:
+                        # Genuinely multi-chip model, a single-chip model deploying across
+                        # a whole Wormhole mesh board, or a chat model with no constituent
+                        # single-chip spec on this board — use the board-level device.
                         device = map_board_type_to_device_name(board_type)
                     else:
                         # User pinned a slot, or a per-chip-default board (e.g. P300x2) —

@@ -150,6 +150,7 @@ class WholeBoardDeployViewTests(_IsolatedStoreMixin, TestCase):
         self.flux_id = _find_impl_id("FLUX.1-schnell", ModelTypes.IMAGE_GENERATION)
         self.whisper_id = _find_impl_id("whisper-large-v3", ModelTypes.SPEECH_RECOGNITION)
         self.llama8b_id = _find_impl_id("Llama-3.1-8B-Instruct", ModelTypes.CHAT)
+        self.qwen25_7b_id = _find_impl_id("Qwen2.5-7B-Instruct", ModelTypes.CHAT)
 
     def _fake_docker_client(self):
         client = MagicMock()
@@ -315,3 +316,82 @@ class WholeBoardDeployViewTests(_IsolatedStoreMixin, TestCase):
         dep = ModelDeployment.objects.filter(container_id="direct_flux_1").first()
         self.assertIsNotNone(dep)
         self.assertEqual(dep.device_ids, [0, 1, 2, 3])
+
+    def test_flux_on_t3k_with_device_id_zero_books_all_slots(self):
+        response, post_mock = self._post_flux(
+            {"model_id": self.flux_id, "weights_id": "", "device_id": 0},
+            board_type="T3K",
+        )
+        self.assertEqual(response.status_code, 201)
+        run_payload = post_mock.call_args.kwargs["json"]
+        self.assertEqual(run_payload["device"], "t3k")
+        self.assertNotIn("device_id", run_payload)
+        dep = ModelDeployment.objects.filter(container_id="flux_job_1").first()
+        self.assertEqual(dep.device, "t3k")
+        self.assertEqual(dep.device_ids, [0, 1, 2, 3])
+
+    def test_flux_on_p150x8_accepts_all_eight_slots_and_books_eight(self):
+        response, post_mock = self._post_flux(
+            {"model_id": self.flux_id, "weights_id": "", "device_id": "0,1,2,3,4,5,6,7"},
+            board_type="P150X8",
+        )
+        self.assertEqual(response.status_code, 201)
+        run_payload = post_mock.call_args.kwargs["json"]
+        self.assertEqual(run_payload["device"], "p150x8")
+        self.assertNotIn("device_id", run_payload)
+        dep = ModelDeployment.objects.filter(container_id="flux_job_1").first()
+        self.assertEqual(dep.device_ids, [0, 1, 2, 3, 4, 5, 6, 7])
+
+    def test_qwen25_7b_on_n150x4_with_device_id_zero_books_all_slots(self):
+        client = self._fake_docker_client()
+        chat_result = SimpleNamespace(
+            status="success", job_id="qwen25_job_1", message="ok", api_response={}
+        )
+        with patch("docker_control.views.detect_board_type", return_value="N150X4"), \
+             patch("docker_control.chip_allocator.ChipSlotAllocator._detect_board_type", return_value="N150X4"), \
+             patch("docker_control.views.hugging_face_access_refusal", return_value=None), \
+             patch("docker_control.views.claim_service_port", return_value=(20000, None)), \
+             patch("docker_control.views.get_docker_client", return_value=client), \
+             patch("docker_control.docker_control_client.get_docker_client", return_value=client), \
+             patch("docker_control.views.start_chat_deployment", return_value=chat_result) as chat_mock, \
+             patch("docker_control.deployment_sync.start_deployment_sync"):
+            response = self.client.post(
+                "/docker/deploy/",
+                {"model_id": self.qwen25_7b_id, "weights_id": "", "device_id": 0},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(chat_mock.call_args.kwargs["device"], "n150x4")
+        self.assertIsNone(chat_mock.call_args.kwargs["device_id"])
+        dep = ModelDeployment.objects.filter(container_id="qwen25_job_1").first()
+        self.assertEqual(dep.device, "n150x4")
+        self.assertEqual(dep.device_ids, [0, 1, 2, 3])
+
+        with patch("docker_control.chip_allocator.ChipSlotAllocator._detect_board_type", return_value="N150X4"):
+            allocator = ChipSlotAllocator()
+            self.assertTrue(allocator._requires_whole_board("Qwen2.5-7B-Instruct"))
+
+    def test_qwen25_7b_on_n150x4_rejects_partial_slot_pin(self):
+        client = self._fake_docker_client()
+        with patch("docker_control.views.detect_board_type", return_value="N150X4"), \
+             patch("docker_control.chip_allocator.ChipSlotAllocator._detect_board_type", return_value="N150X4"), \
+             patch("docker_control.views.hugging_face_access_refusal", return_value=None), \
+             patch("docker_control.views.get_docker_client", return_value=client), \
+             patch("docker_control.docker_control_client.get_docker_client", return_value=client):
+            response = self.client.post(
+                "/docker/deploy/",
+                {"model_id": self.qwen25_7b_id, "weights_id": "", "device_id": 2},
+                format="json",
+            )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.data["error_type"], "allocation_failed")
+
+    def test_get_containers_reports_deploys_whole_board_flag(self):
+        with patch("docker_control.views.detect_board_type", return_value="T3K"), \
+             patch("docker_control.views._community_model_entries", return_value=[]):
+            resp = self.client.get("/docker/get_containers/")
+        self.assertEqual(resp.status_code, 200)
+        by_id = {row["id"]: row for row in resp.data}
+        self.assertTrue(by_id[self.flux_id]["deploys_whole_board"])
+        self.assertFalse(by_id[self.llama8b_id]["deploys_whole_board"])

@@ -255,9 +255,9 @@ class ChipSlotAllocator:
                 ):
                     chips_required = self.total_slots
 
-            # Whole-board models always occupy every chip slot, even when called
-            # with manual_override=0 (e.g. All Devices or CLI --device-id 0).
-            if chips_required >= self.total_slots:
+            # Whole-board models on multi-chip boards always occupy every chip slot,
+            # even when called with manual_override=0 (e.g. All Devices or CLI --device-id 0).
+            if self.total_slots > 1 and chips_required >= self.total_slots:
                 if manual_override not in (None, 0):
                     raise AllocationError(
                         f"{model_name} requires all {self.total_slots} chip slots "
@@ -568,7 +568,7 @@ class ChipSlotAllocator:
             return None
 
     def _requires_whole_board(self, model_name: str) -> bool:
-        """True when a non-chat catalog model has no single-chip spec on this board."""
+        """True when a non-training catalog model has no single-chip spec on this board."""
         if self.total_slots <= 1 or self.board_type == "unknown":
             return False
         try:
@@ -582,7 +582,7 @@ class ChipSlotAllocator:
             impl
             for impl in model_implmentations.values()
             if impl.model_name == model_name
-            and impl.model_type not in (ModelTypes.CHAT, ModelTypes.TRAINING)
+            and impl.model_type != ModelTypes.TRAINING
         ]
         return bool(matching) and all(
             deploys_whole_board(impl, self.board_type) for impl in matching
