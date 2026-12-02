@@ -1204,9 +1204,8 @@ def _community_model_impl(con_id, con):
     return impl
 
 
-# Health routes a community app may serve, preferred first. Each tt-dit app picks its
-# own (Qwen-Image serves /health, Fish S2 Pro /v1/health) and the manifest does not say.
-_COMMUNITY_HEALTH_ROUTES = ("/health", "/v1/health")
+# Health routes a community or externally-registered app may serve, preferred first.
+_COMMUNITY_HEALTH_ROUTES = ("/health", "/v1/health", "/healthz")
 _community_health_routes = {}  # container id -> route read off its OpenAPI document
 
 
@@ -1405,7 +1404,7 @@ def _enrich_container_with_model_impl(con, con_id):
                 except (ValueError, IndexError):
                     pass
         health_route = model_impl.health_route
-        if getattr(model_impl, "is_community", False):
+        if getattr(model_impl, "is_community", False) or getattr(model_impl, "is_external", False):
             health_route = _community_health_route(con_id, f"{hostname}:{actual_port}")
         con["internal_url"] = f"{hostname}:{actual_port}{model_impl.service_route}"
         con["health_url"] = f"{hostname}:{actual_port}{health_route}"
