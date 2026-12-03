@@ -89,6 +89,19 @@ def fetch_bundle(repo_id: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+def bare_metal_servers() -> List[Dict[str, Any]]:
+    """The v6 bundle servers running on the host.
+
+    Raises ``requests.RequestException`` when inference-api cannot be reached or fails, so
+    callers treat that as no evidence rather than as every server gone.
+    """
+    response = requests.get(_url("servers"), timeout=5)
+    if response.status_code == 404:  # an inference-api without the endpoint runs no servers
+        return []
+    response.raise_for_status()
+    return (response.json() or {}).get("servers") or []
+
+
 def get_community_impl(model_id: str, service_port: int = 7000) -> Optional[CommunityModelImpl]:
     """Resolve a community model_id to an impl, or None when it can't be resolved."""
     try:

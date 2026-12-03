@@ -16,6 +16,7 @@ import time
 import datetime
 import json
 import jwt
+from collections import deque
 
 from rest_framework import status
 from rest_framework.views import APIView
@@ -1474,6 +1475,65 @@ class OpenAIAudioTranscriptionsView(APIView):
         )
 
 
+def _bare_metal_log_path(container_id):
+    """The deploy log a v6 bundle's host server writes to; None for a container."""
+    from docker_control.models import ModelDeployment
+    from docker_control.tt_model_client import bare_metal_servers
+
+    deployment = ModelDeployment.objects.filter(container_id=container_id).first()
+    if not (deployment and deployment.community_model_id and deployment.workflow_log_path
+            and os.path.isfile(deployment.workflow_log_path)):
+        return None
+    try:
+        servers = bare_metal_servers()
+    except requests.RequestException:
+        return None
+    if not any(server["id"] == container_id for server in servers):
+        return None
+    return deployment.workflow_log_path
+
+
+def _log_line_type(line):
+    """docker-control-service's classification of a container log line."""
+    upper = line.upper()
+    for kind, words in (("error", ("ERROR", "EXCEPTION", "FAILED", "FATAL")),
+                        ("warning", ("WARNING", "WARN")),
+                        ("event", ("INFO", "STARTED", "LISTENING", "READY"))):
+        if any(word in upper for word in words):
+            return kind
+    return "log"
+
+
+async def _follow_log(container_id, path, tail=100):
+    """The docker log stream's SSE events for a host server's log, until it exits."""
+    from model_control.log_classifier import _is_noise_line
+
+    yield "retry: 1000\n\n"
+    partial, polls = "", 0
+    with open(path, errors="replace") as handle:
+        lines = list(deque(handle, maxlen=tail))
+        while True:
+            for line in lines:
+                if not line.endswith("\n"):
+                    partial += line
+                    continue
+                line, partial = (partial + line).rstrip("\r\n"), ""
+                if line and not _is_noise_line(line):
+                    event = {
+                        "type": _log_line_type(line),
+                        "message": line,
+                        "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "raw": True,
+                    }
+                    yield f"data: {json.dumps(event)}\n\n"
+            await asyncio.sleep(0.5)
+            lines, polls = handle.readlines(), polls + 1
+            if not lines and polls % 10 == 0 and not await asyncio.to_thread(
+                _bare_metal_log_path, container_id
+            ):
+                return
+
+
 class ContainerLogsView(View):
     # Define event detection configuration before the get method
     SIMPLE_EVENT_KEYWORDS = [
@@ -1546,6 +1606,16 @@ class ContainerLogsView(View):
     async def get(self, request, container_id, *args, **kwargs):
         """Stream logs from a Docker container using Server-Sent Events via docker-control-service"""
         logger.info(f"ContainerLogsView received request for container_id: {container_id}")
+
+        log_path = await asyncio.to_thread(_bare_metal_log_path, container_id)
+        if log_path:
+            response = StreamingHttpResponse(
+                _follow_log(container_id, log_path),
+                content_type="text/event-stream",
+            )
+            response["Cache-Control"] = "no-cache, no-transform"
+            response["X-Accel-Buffering"] = "no"
+            return response
 
         try:
             logger.info("Getting docker-control-service client")

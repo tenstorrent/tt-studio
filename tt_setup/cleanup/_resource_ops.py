@@ -452,6 +452,36 @@ def _remove_tt_studio_network_containers(has_docker_access):
         return 0
 
 
+def _stop_bare_metal_servers():
+    """Stop the v6 bundle servers, which run on the host where docker cannot see them.
+
+    A SIGTERM to a server's host stops it as TT Studio's own stop does, giving the
+    engine time to close its mesh. Returns the number stopped.
+    """
+    import importlib.util
+    import signal
+
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "bare_metal", os.path.join(INFERENCE_API_DIR, "bare_metal.py"))
+        bare_metal = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bare_metal)
+        servers = bare_metal.running_servers()
+        for server in servers:
+            try:
+                os.kill(server["pid"], signal.SIGTERM)
+            except OSError:
+                pass
+        deadline = time.monotonic() + bare_metal.STOP_GRACE_SECONDS + 30
+        left = servers
+        while left and time.monotonic() < deadline:
+            time.sleep(0.5)
+            left = bare_metal.running_servers()
+        return len(servers) - len(left)
+    except Exception:
+        return 0
+
+
 def _prune_anonymous_volumes(has_docker_access):
     """Defensive sweep for dangling anonymous volumes left by prior runs.
 

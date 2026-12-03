@@ -49,6 +49,7 @@ from docker_control.docker_control_client import (
     is_service_unreachable,
 )
 from docker_control.models import ModelDeployment
+from docker_control.tt_model_client import bare_metal_servers
 
 CONFIG_PATH = Path(backend_config.backend_cache_root).joinpath("tenstorrent", "reset_config.json")
 logger = get_logger(__name__)
@@ -958,6 +959,7 @@ def get_managed_containers():
     # this it never appears in the listing and get_canonical_deployments
     # reconciles its perfectly healthy record to "stopped".
     registered_ids, registered_names = set(), set()
+    community_active = community_stale = False
     try:
         for dep in ModelDeployment.objects.filter(status__in=["starting", "running"]):
             if dep.container_id:
@@ -965,8 +967,28 @@ def get_managed_containers():
                 registered_ids.add(dep.container_id[:12])
             if dep.container_name:
                 registered_names.add(dep.container_name)
+            community_active = community_active or bool(dep.community_model_id)
+        # A dead record's server may still be alive, to be re-adopted like a container.
+        community_stale = any(
+            dep.community_model_id
+            for dep in ModelDeployment.objects.filter(status__in=["dead", "exited"])
+        )
     except Exception as e:
         logger.warning(f"Could not load registered containers: {e}")
+
+    # A v6 community bundle runs on the host, not in a container; listed alongside
+    # them, it is matched to its record like any registered container.
+    # Unlisted, a running one would be reconciled to stopped, so only a stale record's
+    # re-adoption may do without the listing.
+    if community_active or community_stale:
+        try:
+            servers = bare_metal_servers()
+        except requests.RequestException:
+            if community_active:
+                raise
+            servers = []
+        containers_list = containers_list + [_bare_metal_container(s) for s in servers]
+        registered_ids.update(s["id"] for s in servers)  # only TT Studio starts them
 
     managed_containers = []
 
@@ -1025,6 +1047,30 @@ def get_managed_containers():
                 managed_containers.append(container)
 
     return managed_containers
+
+
+def _bare_metal_container(server):
+    """A v6 bundle's host server in docker-control's container shape.
+
+    Its port is published on the host, so the backend reaches it the way it reaches
+    inference-api: through host.docker.internal.
+    """
+    port = server["port"]
+    return {
+        "id": server["id"],
+        "name": server["name"],
+        "status": "running",
+        "image_tags": [],
+        "Config": {"Labels": {TT_MODEL_LABEL: server["repo_id"]}, "Env": []},
+        "NetworkSettings": {
+            "Ports": {f"{port}/tcp": [{"HostIp": "0.0.0.0", "HostPort": str(port)}]},
+            "Networks": {
+                backend_config.docker_bridge_network_name: {
+                    "DNSNames": ["host.docker.internal"]
+                }
+            },
+        },
+    }
 
 
 def get_port_mappings(managed_containers):

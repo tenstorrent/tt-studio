@@ -93,6 +93,7 @@ class TestRouter:
             "/community/models",
             "/community/models/{repo_id:path}",
             "/community/run",
+            "/community/servers",
             "/community/stop",
         }
 
