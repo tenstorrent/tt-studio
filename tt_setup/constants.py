@@ -68,8 +68,9 @@ MODEL_MANAGER_REPO_URL = "https://github.com/tenstorrent/tt-model-manager"
 # floating ref like "main" is only ever fetched once and then never refreshed.
 # Must be at or after PR #50 (mounts /weight-cache; bundles pointing a weight cache
 # there fail to boot without it) and PR #102, which scopes a serve to the chips its
-# profile needs — community device selection depends on it.
-MODEL_MANAGER_DEFAULT_REF = "f14f5a87b690e3adadfb15633a84978014133c58"
+# profile needs — community device selection depends on it. Matches tt-cli's pin
+# so both serve v6 bundles on the host the same way.
+MODEL_MANAGER_DEFAULT_REF = "d121c509cc703dc14cbafa7cc18ff4be56de0586"
 INFERENCE_ARTIFACT_VERSION = None  # Will be set after get_env_var is defined
 INFERENCE_ARTIFACT_URL = None  # Will be set after get_env_var is defined
 # All host-side runtime logs and PID files live under a single logs/ directory so

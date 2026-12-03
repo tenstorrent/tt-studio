@@ -52,6 +52,7 @@ from .artifact_resolution import (
 )
 from .artifact_resolution import training_image_override as _training_image_override
 from .tt_inference_client import start_chat_deployment, tool_calling_launch_flags, resolve_deploy_image
+from .tt_model_client import bare_metal_servers
 from .docker_control_client import (
     ContainerNotFound,
     get_docker_client,
@@ -3576,6 +3577,13 @@ def _container_liveness(container_id, truncated):
     Only a confirmed death may be recorded as one: None means docker-control-service
     could not be reached, not that the container is gone.
     """
+    try:
+        if _community_deployment_for(container_id) and any(
+            server["id"] == container_id for server in bare_metal_servers()
+        ):
+            return True
+    except requests.RequestException:
+        pass
     try:
         info = get_docker_client().get_container(container_id)
         return (info or {}).get("status") in ("running", "restarting")
