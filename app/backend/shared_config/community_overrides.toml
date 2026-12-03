@@ -16,10 +16,11 @@ schema_version = 1
 # ===========================================================================
 # Engines
 # ===========================================================================
-# A bundle's engine (`container.kind` in its manifest) decides what it is served
-# as. serve_as is a model type (shared_config/model_type_config.py), or "task"
-# when the engine serves many modalities and the bundle's Hub task decides (see
-# [[task]] below). An engine not listed here is deployed without a page.
+# A bundle's engine (`container.kind` in its manifest, `deps.kind` for a v6
+# bundle) decides what it is served as. serve_as is a model type
+# (shared_config/model_type_config.py), or "task" when the engine serves many
+# modalities and the bundle's Hub task decides (see [[task]] below). An engine
+# not listed here is deployed without a page.
 #
 # vllm_mesh_fallback: the p150x4 and p300x2 four-chip meshes are interchangeable
 # for vLLM, as they are for catalog vLLM models (model_overrides.toml's
@@ -35,6 +36,12 @@ vllm_mesh_fallback = true
 kind = "vllm-fork"
 serve_as = "chat"
 vllm_mesh_fallback = true
+
+# A v6 bundle's OpenAI server, run on the host by its own run.sh. Its mesh is the
+# one board run.sh was written for, so it gets no fallback.
+[[engine]]
+kind = "vllm"
+serve_as = "chat"
 
 [[engine]]
 kind = "tt-dit-server"

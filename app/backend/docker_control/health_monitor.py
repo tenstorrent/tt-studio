@@ -7,9 +7,11 @@ import time
 from collections import deque
 from typing import Optional
 
+import requests
 from django.utils import timezone
 from shared_config.logger_config import get_logger
 from docker_control.models import ModelDeployment
+from docker_control.tt_model_client import bare_metal_servers
 from docker_control.docker_control_client import (
     ContainerNotFound,
     get_docker_client,
@@ -100,6 +102,16 @@ def _remove_dead_container(deployment) -> None:
     except Exception as e:
         if not (isinstance(e, ContainerNotFound) or http_status_of(e) == 404):
             logger.warning(f"Could not remove dead container {deployment.container_name}: {e}")
+
+
+def _bare_metal_ids(deployments) -> Optional[set]:
+    """Ids of the v6 bundle servers alive on the host; None when they cannot be listed."""
+    if not any(d.community_model_id for d in deployments):
+        return set()
+    try:
+        return {server["id"] for server in bare_metal_servers()}
+    except requests.RequestException:
+        return None
 
 
 # Global variable to track if monitoring is running
@@ -261,8 +273,11 @@ def check_container_health():
 
         # Check actual Docker container status via docker-control-service
         docker_client = get_docker_client()
+        bare_metal = _bare_metal_ids(running_deployments)
 
         for deployment in running_deployments:
+            if deployment.container_id in (bare_metal or ()):
+                continue
             try:
                 # Get container info from docker-control-service
                 container_info = docker_client.get_container(deployment.container_id)
@@ -290,6 +305,8 @@ def check_container_health():
                 # raw 404 response, so detecting a real death never hinges on one
                 # translation point.
                 if isinstance(e, ContainerNotFound) or http_status_of(e) == 404:
+                    if bare_metal is None and deployment.community_model_id:
+                        continue  # may be a host server that could not be listed
                     _note_service_reachable()
                     if not deployment.stopped_by_user:
                         logger.warning(f"Container {deployment.container_name} not found - marking as dead")

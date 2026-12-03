@@ -8,7 +8,10 @@ a community deployment reserves, and a wrong answer there either blocks the boar
 lets a second model land on devices already in use.
 """
 
+import contextlib
+import itertools
 import json
+import signal
 import subprocess
 import sys
 import types
@@ -47,6 +50,8 @@ def fake_tt_kernel(monkeypatch):
 
     launchers = types.ModuleType("tt_kernel.launchers")
     launchers.KINDS = {"vllm-plugin": object(), "vllm-fork": object(), "tt-dit-server": object()}
+    manifest_module = types.ModuleType("tt_kernel.manifest")
+    manifest_module.THIN_KINDS = ("vllm", "tt-dit-server")
 
     package = types.ModuleType("tt_kernel")
     package.container = container
@@ -54,6 +59,7 @@ def fake_tt_kernel(monkeypatch):
     monkeypatch.setitem(sys.modules, "tt_kernel", package)
     monkeypatch.setitem(sys.modules, "tt_kernel.container_manifest", manifest)
     monkeypatch.setitem(sys.modules, "tt_kernel.launchers", launchers)
+    monkeypatch.setitem(sys.modules, "tt_kernel.manifest", manifest_module)
     return calls
 
 
@@ -272,6 +278,7 @@ class TestInspectOfflineFallback:
             name="s2-pro", arch="blackhole", container=spec,
             weights=types.SimpleNamespace(repo_id="org/weights"),
             is_container=True,
+            is_thin=False,
         )
         sys.modules["tt_kernel"].container.image_ref = lambda m: "tt-model/s2-pro:1"
         sys.modules["tt_kernel"].container.image_present = lambda ref: True
@@ -434,6 +441,112 @@ class TestEnsureInstalled:
         fresh = types.SimpleNamespace(image="tt-model/m:other")
         with pytest.raises(RuntimeError, match="did not load its image tt-model/m:other"):
             runner._ensure_installed("ns/m", fresh, False, no_weights=False)
+
+
+class TestThinBundles:
+    """A v6 bundle is described, served and stopped through the same commands."""
+
+    @staticmethod
+    def _manifest():
+        return types.SimpleNamespace(
+            name="qwen-regen", arch="blackhole", is_thin=True, is_container=False,
+            deps=types.SimpleNamespace(kind="vllm"), device_count=4,
+            mesh=types.SimpleNamespace(devices=1, topology="P300x2"),  # devices left default
+            resources=types.SimpleNamespace(max_model_len=262144, max_num_seqs=16),
+            capabilities=types.SimpleNamespace(tool_parser="qwen3_coder", reasoning_parser="qwen3"),
+            weights=types.SimpleNamespace(repo_id="org/weights"), tt_metal_version="regen",
+        )
+
+    @pytest.fixture
+    def events(self, monkeypatch):
+        recorded = []
+        monkeypatch.setattr(runner, "emit", lambda event, **f: recorded.append((event, f)))
+        return recorded
+
+    def test_one_default_profile_sized_by_its_device_count(self):
+        kind, [profile], default = runner._serving(self._manifest())
+        assert (kind, default, profile["name"]) == ("vllm", "default", "default")
+        assert (profile["hardware"], profile["chips_required"]) == ("p300x2", 4)
+        assert (profile["tool_parser"], profile["max_model_len"]) == ("qwen3_coder", 262144)
+
+    def test_inspect_describes_it_without_an_image(self, fake_tt_kernel, monkeypatch, events):
+        sys.modules["tt_kernel"].container_cli.load_pulled = lambda repo_id: None
+        sys.modules["tt_kernel"].hub = types.SimpleNamespace()
+        monkeypatch.setattr(runner, "_installed_thin", lambda repo_id: self._manifest())
+        runner.cmd_inspect(types.SimpleNamespace(repo_id="ns/m"))
+        bundle = events[-1][1]
+        assert (bundle["kind"], bundle["supported"], bundle["installed"]) == ("vllm", True, True)
+        assert (bundle["image"], bundle["image_present"]) == (None, False)
+
+    def test_serve_installs_it_then_starts_it_on_the_host(self, fake_tt_kernel, monkeypatch,
+                                                         events):
+        monkeypatch.setenv("HF_HOME", "/hf")
+        sys.modules["tt_kernel"].container.hf_home = lambda: Path("/hf")
+        monkeypatch.setattr(runner, "_require_ready_host", lambda **kw: None)
+        monkeypatch.setattr(runner, "_thin_server_pid", lambda repo_id: None)
+        monkeypatch.setattr(runner, "_download_progress", lambda *a: contextlib.nullcontext())
+        ran = []
+        monkeypatch.setattr(runner, "_tt_model", lambda *argv: ran.append(argv) or "")
+        launched = {}
+
+        class Host:
+            def __init__(self, argv, **kw):
+                launched.update(argv=argv, env=kw["env"])
+
+            def poll(self):
+                return None
+
+        monkeypatch.setattr(runner.subprocess, "Popen", Host)
+        monkeypatch.setattr(runner.bare_metal, "running_servers",
+                            lambda: [{"id": launched["argv"][launched["argv"].index("--id") + 1]}])
+        args = types.SimpleNamespace(repo_id="ns/m", profile=None, port=20001,
+                                     device_id="0,1,2,3", no_weights=False, wait_ready=False)
+
+        assert runner._serve_thin(args, self._manifest(), installed=False) == 0
+        assert ran == [("pull", "ns/m")]
+        assert fake_tt_kernel["weights"] == "ns/m"
+        argv = launched["argv"]
+        assert argv[argv.index("--port") + 1] == "20001"
+        assert argv[argv.index("--") + 2:argv.index("--") + 5] == ["--verbose", "serve", "ns/m"]
+        assert "--local-only" in argv
+        assert argv[argv.index("--host") + 1] == "127.0.0.1"
+        assert launched["env"]["TT_VISIBLE_DEVICES"] == "0,1,2,3"
+        started, result = dict(events)["started"], dict(events)["result"]
+        assert started["bare_metal"] and started["container_name"] == "tt-model-qwen-regen-default"
+        assert result["container_id"] == started["container_id"]
+
+    def _stop(self, monkeypatch, listings, pid=None):
+        listings = iter(listings)
+        monkeypatch.setattr(runner.bare_metal, "running_servers", lambda: next(listings))
+        monkeypatch.setattr(runner, "_thin_server_pid", lambda repo_id: pid)
+        monkeypatch.setattr(runner.time, "sleep", lambda s: None)
+        killed, ran = [], []
+        monkeypatch.setattr(runner.os, "kill", lambda p, sig: killed.append((p, sig)))
+        monkeypatch.setattr(runner, "_tt_model", lambda *argv: ran.append(argv) or "")
+        return killed, ran
+
+    def test_stop_terminates_the_host_and_waits_for_it(self, monkeypatch, events):
+        server = {"id": "a", "repo_id": "ns/m", "pid": 42}
+        killed, ran = self._stop(monkeypatch, [[server], [server], []], pid=7)
+
+        assert runner._stop_thin("ns/m", self._manifest()) == 0
+        assert (killed, ran) == ([(42, signal.SIGTERM)], [])
+        result = events[-1][1]
+        assert (result["was_running"], result["clean_shutdown"]) == (True, True)
+
+    def test_a_host_that_outlives_the_stop_is_an_error(self, monkeypatch, events):
+        server = {"id": "a", "repo_id": "ns/m", "pid": 42}
+        self._stop(monkeypatch, itertools.repeat([server]))
+        monkeypatch.setattr(runner, "_THIN_STOP_TIMEOUT_SECONDS", 0)
+        with pytest.raises(RuntimeError, match="did not stop"):
+            runner._stop_thin("ns/m", self._manifest())
+
+    def test_a_server_started_outside_studio_is_left_to_tt_model(self, monkeypatch, events):
+        killed, ran = self._stop(monkeypatch, [[]], pid=7)
+
+        assert runner._stop_thin("ns/m", self._manifest()) == 0
+        assert (killed, ran) == ([], [("stop", "ns/m")])
+        assert events[-1][1]["was_running"]
 
 
 class TestHubErrorClassification:

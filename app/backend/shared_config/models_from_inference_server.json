@@ -1,10 +1,10 @@
 {
   "source": {
-    "artifact_version": "0.23.0",
-    "model_support_release": "0.23.0",
-    "generated_at": "2026-10-09T14:58:35.835821+00:00"
+    "artifact_version": "0.26.0",
+    "model_support_release": "0.26.0",
+    "generated_at": "2026-12-03T16:26:51.082413+00:00"
   },
-  "total_models": 74,
+  "total_models": 82,
   "models": [
     {
       "model_name": "DeepSeek-R1-Distill-Llama-70B",
@@ -114,6 +114,42 @@
       "param_count": null
     },
     {
+      "model_name": "gemma-4-12B-it",
+      "model_type": "CHAT",
+      "display_model_type": "LLM",
+      "device_configurations": [
+        "P300x2"
+      ],
+      "hf_model_id": "google/gemma-4-12B-it",
+      "inference_engine": "vLLM",
+      "impl": null,
+      "status": "COMPLETE",
+      "version": "0.25.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.25.0-978f93b-a723030",
+      "service_route": "/v1/chat/completions",
+      "health_route": "/health",
+      "env_vars": {
+        "VLLM_CONFIGURE_LOGGING": "1",
+        "VLLM_RPC_TIMEOUT": "900000",
+        "VLLM_TARGET_DEVICE": "tt",
+        "TORCHDYNAMO_DISABLE": "1",
+        "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1",
+        "GEMMA4_CCL_TOPOLOGY": "linear",
+        "GEMMA4_PAGE_BLOCK_SIZE": "64",
+        "GEMMA4_MAX_TOKENS_ALL_USERS": "786432",
+        "GEMMA4_KV_BFP8": "1",
+        "GEMMA4_VLLM_SINGLE_CHUNK": "0",
+        "GEMMA4_HYBRID_KV_CACHE_GROUPS": "1",
+        "GEMMA4_BOUNDED_SLIDING_KV_CACHE": "0",
+        "GEMMA4_PREFIX_CACHING": "1",
+        "GEMMA4_WARMUP_PREFILL_ISLS": "4096,8192,16384,32768,65536,131072",
+        "GEMMA4_CHUNKED_PREFILL_TRACE": "0"
+      },
+      "param_count": 12,
+      "tool_call_parser": "gemma4",
+      "reasoning_parser": "gemma4"
+    },
+    {
       "model_name": "gemma-4-31B-it",
       "model_type": "CHAT",
       "display_model_type": "LLM",
@@ -124,8 +160,8 @@
       "inference_engine": "vLLM",
       "impl": "tt-transformers",
       "status": "COMPLETE",
-      "version": "0.23.0",
-      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.23.0-2fd9445-7250ddf",
+      "version": "0.25.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.25.0-978f93b-a723030",
       "service_route": "/v1/chat/completions",
       "health_route": "/health",
       "env_vars": {
@@ -134,8 +170,16 @@
         "VLLM_TARGET_DEVICE": "tt",
         "TORCHDYNAMO_DISABLE": "1",
         "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1",
+        "GEMMA4_CCL_TOPOLOGY": "linear",
         "GEMMA4_PAGE_BLOCK_SIZE": "64",
-        "GEMMA4_MAX_TOKENS_ALL_USERS": "49152"
+        "GEMMA4_MAX_TOKENS_ALL_USERS": "393216",
+        "GEMMA4_KV_BFP8": "1",
+        "GEMMA4_VLLM_SINGLE_CHUNK": "0",
+        "GEMMA4_HYBRID_KV_CACHE_GROUPS": "1",
+        "GEMMA4_BOUNDED_SLIDING_KV_CACHE": "0",
+        "GEMMA4_PREFIX_CACHING": "1",
+        "GEMMA4_WARMUP_PREFILL_ISLS": "4096,8192,16384,32768,65536,131072",
+        "GEMMA4_CHUNKED_PREFILL_TRACE": "0"
       },
       "param_count": 31,
       "tool_call_parser": "gemma4",
@@ -225,9 +269,6 @@
         "GALAXY_T3K",
         "N150",
         "N300",
-        "P100",
-        "P150",
-        "P150X4",
         "P150X8",
         "P300",
         "P300x2",
@@ -259,9 +300,7 @@
         "GALAXY_T3K",
         "N150",
         "N300",
-        "P100",
         "P150",
-        "P150X4",
         "P150X8",
         "P300",
         "P300x2",
@@ -331,8 +370,8 @@
       "inference_engine": "vLLM",
       "impl": null,
       "status": "COMPLETE",
-      "version": "0.9.0",
-      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.9.0-9b67e09-a91b644",
+      "version": "0.2.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.2.0-9b67e09-a91b644",
       "service_route": "/v1/chat/completions",
       "health_route": "/health",
       "env_vars": {
@@ -383,13 +422,13 @@
       "env_vars": {},
       "param_count": null,
       "unavailable_devices": {
-        "P150X4": {
-          "reason": "known_broken",
-          "details": "Does not deploy on p150x4 either, for the same reason as its p300x2 entry: no image override is known that makes it work on a four-chip Blackhole mesh."
-        },
         "P300x2": {
           "reason": "known_broken",
-          "details": "Deploy fails with the spec-pinned image; needs a newer media image plus a spec-level env override the release artifact does not carry."
+          "details": "Deploy fails with the catalog-pinned image; needs a newer media image plus a spec-level env override the artifact does not carry. Verified broken on a P300x2 (4x p300c Blackhole) box. Untested on this model's other boards, so it stays available there."
+        },
+        "P150X4": {
+          "reason": "known_broken",
+          "details": "Does not deploy on P150X4 either, for the same reason as its P300x2 entry: no image override is known that makes it work on a four-chip Blackhole mesh."
         }
       }
     },
@@ -415,9 +454,59 @@
       "unavailable_devices": {
         "P300x2": {
           "reason": "known_broken",
-          "details": "The media container never reaches a healthy state."
+          "details": "Media container never reaches a healthy state. Verified broken on a P300x2 (4x p300c Blackhole) box. Untested on this model's other boards, so it stays available there."
         }
       }
+    },
+    {
+      "model_name": "olmOCR-2-7B-1025",
+      "model_type": "VLM",
+      "display_model_type": "VLM",
+      "device_configurations": [
+        "T3K"
+      ],
+      "hf_model_id": "allenai/olmOCR-2-7B-1025",
+      "inference_engine": "vLLM",
+      "impl": null,
+      "status": "COMPLETE",
+      "version": "0.26.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002",
+      "service_route": "/v1/completions",
+      "health_route": "/health",
+      "env_vars": {
+        "VLLM_CONFIGURE_LOGGING": "1",
+        "VLLM_RPC_TIMEOUT": "900000",
+        "VLLM_TARGET_DEVICE": "tt",
+        "TORCHDYNAMO_DISABLE": "1",
+        "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1"
+      },
+      "param_count": 7
+    },
+    {
+      "model_name": "Qwen2.5-VL-7B-Instruct",
+      "model_type": "VLM",
+      "display_model_type": "VLM",
+      "device_configurations": [
+        "GALAXY",
+        "T3K"
+      ],
+      "hf_model_id": "Qwen/Qwen2.5-VL-7B-Instruct",
+      "inference_engine": "vLLM",
+      "impl": null,
+      "status": "COMPLETE",
+      "version": "0.26.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002",
+      "service_route": "/v1/chat/completions",
+      "health_route": "/health",
+      "env_vars": {
+        "VLLM_CONFIGURE_LOGGING": "1",
+        "VLLM_RPC_TIMEOUT": "900000",
+        "VLLM_TARGET_DEVICE": "tt",
+        "TORCHDYNAMO_DISABLE": "1",
+        "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1"
+      },
+      "param_count": 7,
+      "tool_call_parser": "hermes"
     },
     {
       "model_name": "Qwen3-32B",
@@ -434,8 +523,8 @@
       "inference_engine": "vLLM",
       "impl": "qwen3-32b-galaxy",
       "status": "COMPLETE",
-      "version": "0.21.0",
-      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.21.0-bc4c4df-be7d805",
+      "version": "0.25.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.25.0-978f93b-a723030",
       "service_route": "/v1/chat/completions",
       "health_route": "/health",
       "env_vars": {
@@ -450,27 +539,6 @@
       "reasoning_parser": "qwen3"
     },
     {
-      "model_name": "speecht5_tts",
-      "model_type": "TTS",
-      "display_model_type": "TEXT_TO_SPEECH",
-      "device_configurations": [
-        "N150",
-        "N300",
-        "P150",
-        "P300x2"
-      ],
-      "hf_model_id": "microsoft/speecht5_tts",
-      "inference_engine": "media",
-      "impl": null,
-      "status": "COMPLETE",
-      "version": "0.15.0",
-      "docker_image": "ghcr.io/tenstorrent/tt-media-inference-server:0.15.0-25891d3",
-      "service_route": "/v1/audio/speech",
-      "health_route": "/health",
-      "env_vars": {},
-      "param_count": null
-    },
-    {
       "model_name": "stable-diffusion-3.5-large",
       "model_type": "IMAGE_GENERATION",
       "display_model_type": "IMAGE",
@@ -482,8 +550,8 @@
       "inference_engine": "media",
       "impl": null,
       "status": "COMPLETE",
-      "version": "0.9.0",
-      "docker_image": "ghcr.io/tenstorrent/tt-media-inference-server:0.9.0-c180ef7",
+      "version": "0.4.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-media-inference-server:0.4.0-e95ffa59adbe39237525161272141cbbb603c686",
       "service_route": "/v1/images/generations",
       "health_route": "/health",
       "env_vars": {},
@@ -605,8 +673,8 @@
       "inference_engine": "media",
       "impl": null,
       "status": "COMPLETE",
-      "version": "0.17.0",
-      "docker_image": "ghcr.io/tenstorrent/tt-media-inference-server:0.17.0-8c48a10",
+      "version": "0.25.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-media-inference-server:0.25.0-978f93b",
       "service_route": "/v1/videos/generations",
       "health_route": "/health",
       "env_vars": {},
@@ -640,7 +708,6 @@
       "model_type": "CNN",
       "display_model_type": "CNN",
       "device_configurations": [
-        "N150",
         "P150"
       ],
       "hf_model_id": "yolox_nano",
@@ -660,6 +727,64 @@
       "available_in_studio": false,
       "unavailable_reason": "known_broken",
       "unavailable_details": "Not deployable today, and not because of any board: the forge image runs as USER=container_app_user (uid 1000) while CACHE_ROOT's named Docker volume is created root-owned, so warmup dies in ~0.3s with a PermissionError on cache_root/huggingface before the device is ever opened. Verified on P300x2; the same volume ownership applies on every board. Drop this entry once the forge image ships a uid-1000-owned cache_root. Will be available in tt-inference-server release after merging raahem/yolox_nano_qb2 into main, or once the object detection UI is fixed in TT-Studio and the model is added to the catalog with a custom branch."
+    },
+    {
+      "model_name": "gemma-4-26B-A4B-it",
+      "model_type": "CHAT",
+      "display_model_type": "LLM",
+      "device_configurations": [
+        "P300x2"
+      ],
+      "hf_model_id": "google/gemma-4-26B-A4B-it",
+      "inference_engine": "vLLM",
+      "impl": null,
+      "status": "FUNCTIONAL",
+      "version": "0.26.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002",
+      "service_route": "/v1/chat/completions",
+      "health_route": "/health",
+      "env_vars": {
+        "VLLM_CONFIGURE_LOGGING": "1",
+        "VLLM_RPC_TIMEOUT": "900000",
+        "VLLM_TARGET_DEVICE": "tt",
+        "TORCHDYNAMO_DISABLE": "1",
+        "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1",
+        "OMP_NUM_THREADS": "8",
+        "EXTRA_MODELS_DIR": "../../tt-metal/models/demos",
+        "GEMMA4_26B_ALLOW_HOST_SAMPLING": "1",
+        "GEMMA4_PREFIX_CACHING": "1",
+        "GEMMA4_PREFIX_TRACE_SUFFIX": "1"
+      },
+      "param_count": 4,
+      "tool_call_parser": "gemma4",
+      "reasoning_parser": "gemma4"
+    },
+    {
+      "model_name": "granite-4.2-30b",
+      "model_type": "CHAT",
+      "display_model_type": "LLM",
+      "device_configurations": [
+        "P300x2"
+      ],
+      "hf_model_id": "ibm-granite/granite-4.2-30b",
+      "inference_engine": "vLLM",
+      "impl": null,
+      "status": "FUNCTIONAL",
+      "version": "0.26.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002",
+      "service_route": "/v1/completions",
+      "health_route": "/health",
+      "env_vars": {
+        "VLLM_CONFIGURE_LOGGING": "1",
+        "VLLM_RPC_TIMEOUT": "900000",
+        "VLLM_TARGET_DEVICE": "tt",
+        "TORCHDYNAMO_DISABLE": "1",
+        "HF_MODEL": "ibm-granite/granite-4.2-30b",
+        "EXTRA_MODELS_DIR": "../../tt-metal/models/demos"
+      },
+      "param_count": 30,
+      "tool_call_parser": "qwen3_xml",
+      "reasoning_parser": "qwen3"
     },
     {
       "model_name": "Llama-3.2-11B-Vision",
@@ -722,8 +847,8 @@
       "inference_engine": "vLLM",
       "impl": null,
       "status": "FUNCTIONAL",
-      "version": "0.11.1",
-      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.11.1-84b4c53-222ee06",
+      "version": "0.2.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.2.0-9b67e09-a91b644",
       "service_route": "/v1/completions",
       "health_route": "/health",
       "env_vars": {
@@ -749,8 +874,8 @@
       "inference_engine": "vLLM",
       "impl": null,
       "status": "FUNCTIONAL",
-      "version": "0.11.1",
-      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.11.1-84b4c53-222ee06",
+      "version": "0.2.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.2.0-9b67e09-a91b644",
       "service_route": "/v1/chat/completions",
       "health_route": "/health",
       "env_vars": {
@@ -774,7 +899,7 @@
       ],
       "hf_model_id": "meta-llama/Llama-3.2-3B",
       "inference_engine": "vLLM",
-      "impl": "tt-transformers",
+      "impl": null,
       "status": "FUNCTIONAL",
       "version": "0.3.0",
       "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.3.0-20edc39-03cb300",
@@ -918,8 +1043,8 @@
       "inference_engine": "vLLM",
       "impl": null,
       "status": "FUNCTIONAL",
-      "version": "0.9.0",
-      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.9.0-13f44c5-0edd242",
+      "version": "0.3.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.3.0-13f44c5-0edd242",
       "service_route": "/v1/completions",
       "health_route": "/health",
       "env_vars": {
@@ -946,8 +1071,8 @@
       "inference_engine": "vLLM",
       "impl": null,
       "status": "FUNCTIONAL",
-      "version": "0.9.0",
-      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.9.0-13f44c5-0edd242",
+      "version": "0.3.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.3.0-13f44c5-0edd242",
       "service_route": "/v1/chat/completions",
       "health_route": "/health",
       "env_vars": {
@@ -972,8 +1097,8 @@
       "inference_engine": "vLLM",
       "impl": null,
       "status": "FUNCTIONAL",
-      "version": "0.9.0",
-      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.9.0-c18569e-b2894d3",
+      "version": "0.26.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002",
       "service_route": "/v1/chat/completions",
       "health_route": "/health",
       "env_vars": {
@@ -1001,8 +1126,8 @@
       "inference_engine": "vLLM",
       "impl": null,
       "status": "FUNCTIONAL",
-      "version": "0.10.0",
-      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.10.0-e0e0500-409b1cd",
+      "version": "0.4.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.4.0-e95ffa5-48eba14",
       "service_route": "/v1/chat/completions",
       "health_route": "/health",
       "env_vars": {
@@ -1058,8 +1183,8 @@
       "inference_engine": "vLLM",
       "impl": null,
       "status": "FUNCTIONAL",
-      "version": "0.9.0",
-      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.9.0-e95ffa5-48eba14",
+      "version": "0.4.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.4.0-e95ffa5-48eba14",
       "service_route": "/v1/chat/completions",
       "health_route": "/health",
       "env_vars": {
@@ -1369,9 +1494,7 @@
       "model_type": "VLM",
       "display_model_type": "VLM",
       "device_configurations": [
-        "GALAXY",
-        "GALAXY_T3K",
-        "T3K"
+        "GALAXY"
       ],
       "hf_model_id": "google/gemma-3-27b-it",
       "inference_engine": "vLLM",
@@ -1385,7 +1508,8 @@
         "VLLM_CONFIGURE_LOGGING": "1",
         "VLLM_RPC_TIMEOUT": "900000",
         "VLLM_TARGET_DEVICE": "tt",
-        "TORCHDYNAMO_DISABLE": "1"
+        "TORCHDYNAMO_DISABLE": "1",
+        "TT_MM_THROTTLE_PERF": "5"
       },
       "param_count": 27
     },
@@ -1425,8 +1549,8 @@
       "inference_engine": "vLLM",
       "impl": null,
       "status": "EXPERIMENTAL",
-      "version": "0.17.0",
-      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.17.0-8c48a10-f52987a",
+      "version": "0.25.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.25.0-978f93b-a723030",
       "service_route": "/v1/chat/completions",
       "health_route": "/health",
       "env_vars": {
@@ -1475,6 +1599,61 @@
       "param_count": 20,
       "tool_call_parser": "openai",
       "reasoning_parser": "openai_gptoss"
+    },
+    {
+      "model_name": "K2-Horizon-7B",
+      "model_type": "CHAT",
+      "display_model_type": "LLM",
+      "device_configurations": [
+        "P300x2"
+      ],
+      "hf_model_id": "IFM/K2-Horizon-7B",
+      "inference_engine": "vLLM",
+      "impl": null,
+      "status": "EXPERIMENTAL",
+      "version": "0.26.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002",
+      "service_route": "/v1/completions",
+      "health_route": "/health",
+      "env_vars": {
+        "VLLM_CONFIGURE_LOGGING": "1",
+        "VLLM_RPC_TIMEOUT": "900000",
+        "VLLM_TARGET_DEVICE": "tt",
+        "TORCHDYNAMO_DISABLE": "1",
+        "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1",
+        "OMP_NUM_THREADS": "8",
+        "EXTRA_MODELS_DIR": "../../tt-metal/models/demos"
+      },
+      "param_count": 7,
+      "tool_call_parser": "k2_horizon",
+      "reasoning_parser": "k2_horizon"
+    },
+    {
+      "model_name": "Kolibri-1-BF16",
+      "model_type": "CHAT",
+      "display_model_type": "LLM",
+      "device_configurations": [
+        "P300x2"
+      ],
+      "hf_model_id": "Aleph-Alpha/Kolibri-1-BF16",
+      "inference_engine": "vLLM",
+      "impl": null,
+      "status": "EXPERIMENTAL",
+      "version": "0.26.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002",
+      "service_route": "/v1/completions",
+      "health_route": "/health",
+      "env_vars": {
+        "VLLM_CONFIGURE_LOGGING": "1",
+        "VLLM_RPC_TIMEOUT": "900000",
+        "VLLM_TARGET_DEVICE": "tt",
+        "TORCHDYNAMO_DISABLE": "1",
+        "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1",
+        "OMP_NUM_THREADS": "8",
+        "KOLIBRI_VLLM_HOST_COMPAT": "1"
+      },
+      "param_count": null,
+      "reasoning_parser": "kolibri1"
     },
     {
       "model_name": "Llama-3.1-8B-Instruct",
@@ -1582,6 +1761,34 @@
       "param_count": 4
     },
     {
+      "model_name": "Muse-Glimmer-30B",
+      "model_type": "CHAT",
+      "display_model_type": "LLM",
+      "device_configurations": [
+        "P300x2"
+      ],
+      "hf_model_id": "meta-models/Muse-Glimmer-30B",
+      "inference_engine": "vLLM",
+      "impl": null,
+      "status": "EXPERIMENTAL",
+      "version": "0.26.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002",
+      "service_route": "/v1/completions",
+      "health_route": "/health",
+      "env_vars": {
+        "VLLM_CONFIGURE_LOGGING": "1",
+        "VLLM_RPC_TIMEOUT": "900000",
+        "VLLM_TARGET_DEVICE": "tt",
+        "TORCHDYNAMO_DISABLE": "1",
+        "EXTRA_MODELS_DIR": "../../tt-metal/models/demos",
+        "TT_MODEL_CLASS_OVERRIDES": "MuseGlimmerForConditionalGeneration=models.demos.muse_glimmer_30b_qb2.tt.generator_vllm:MuseGlimmerForConditionalGeneration,TTMuseGlimmerForConditionalGeneration=models.demos.muse_glimmer_30b_qb2.tt.generator_vllm:MuseGlimmerForConditionalGeneration",
+        "TT_MESH_GRAPH_DESC_PATH": "../../tt-metal/tt_metal/fabric/mesh_graph_descriptors/p300_x2_mesh_graph_descriptor.textproto"
+      },
+      "param_count": 30,
+      "tool_call_parser": "muse_glimmer",
+      "reasoning_parser": "muse_glimmer"
+    },
+    {
       "model_name": "Qwen2.5-7B",
       "model_type": "CHAT",
       "display_model_type": "LLM",
@@ -1670,8 +1877,8 @@
       "inference_engine": "vLLM",
       "impl": null,
       "status": "EXPERIMENTAL",
-      "version": "0.9.0",
-      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.9.0-c18569e-b2894d3",
+      "version": "0.26.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002",
       "service_route": "/v1/chat/completions",
       "health_route": "/health",
       "env_vars": {
@@ -1708,32 +1915,6 @@
         "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1"
       },
       "param_count": 3,
-      "tool_call_parser": "hermes"
-    },
-    {
-      "model_name": "Qwen2.5-VL-7B-Instruct",
-      "model_type": "VLM",
-      "display_model_type": "VLM",
-      "device_configurations": [
-        "N150",
-        "N300"
-      ],
-      "hf_model_id": "Qwen/Qwen2.5-VL-7B-Instruct",
-      "inference_engine": "vLLM",
-      "impl": null,
-      "status": "EXPERIMENTAL",
-      "version": "0.9.0",
-      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.9.0-c18569e-b2894d3",
-      "service_route": "/v1/chat/completions",
-      "health_route": "/health",
-      "env_vars": {
-        "VLLM_CONFIGURE_LOGGING": "1",
-        "VLLM_RPC_TIMEOUT": "900000",
-        "VLLM_TARGET_DEVICE": "tt",
-        "TORCHDYNAMO_DISABLE": "1",
-        "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1"
-      },
-      "param_count": 7,
       "tool_call_parser": "hermes"
     },
     {
@@ -1800,13 +1981,9 @@
       "model_type": "EMBEDDING",
       "display_model_type": "EMBEDDING",
       "device_configurations": [
-        "GALAXY",
-        "N150",
-        "N300",
         "P150",
         "P300",
-        "P300x2",
-        "T3K"
+        "P300x2"
       ],
       "hf_model_id": "Qwen/Qwen3-Embedding-4B",
       "inference_engine": "forge",
@@ -1817,12 +1994,17 @@
       "service_route": "/v1/embeddings",
       "health_route": "/health",
       "env_vars": {
+        "MODEL_RUNNER": "vllmforge_qwen_embedding",
         "VLLM__MAX_NUM_BATCHED_TOKENS": "1024",
-        "VLLM__MAX_MODEL_LENGTH": "1024",
+        "VLLM__MAX_MODEL_LENGTH": "128",
         "VLLM__MIN_CONTEXT_LENGTH": "32",
-        "VLLM__MAX_NUM_SEQS": "1",
-        "MAX_BATCH_SIZE": "1",
-        "DEFAULT_THROTTLE_LEVEL": "0"
+        "VLLM__MAX_NUM_SEQS": "8",
+        "BENCHMARK_MAX_CONCURRENCY": "32",
+        "MAX_BATCH_SIZE": "8",
+        "TT_MESH_GRAPH_DESC_PATH": "/home/container_app_user/app/server/venv-worker/lib/python3.12/site-packages/pjrt_plugin_tt/tt-metal/tt_metal/fabric/mesh_graph_descriptors/p150_mesh_graph_descriptor.textproto",
+        "USE_DYNAMIC_BATCHER": "false",
+        "DEFAULT_THROTTLE_LEVEL": "0",
+        "TT_METAL_INSPECTOR_RPC": "0"
       },
       "param_count": 4,
       "runtime_model_spec_overrides": {
@@ -1844,7 +2026,7 @@
       "inference_engine": "media",
       "impl": null,
       "status": "EXPERIMENTAL",
-      "version": "0.12.0",
+      "version": "0.10.0",
       "docker_image": "ghcr.io/tenstorrent/tt-media-inference-server:0.2.0-2496be4518bca0a7a5b497a4cda3cfe7e2f59756",
       "service_route": "/v1/embeddings",
       "health_route": "/health",
@@ -1855,6 +2037,34 @@
         "VLLM__MAX_NUM_SEQS": "1"
       },
       "param_count": 8
+    },
+    {
+      "model_name": "Qwen3.5-27B",
+      "model_type": "CHAT",
+      "display_model_type": "LLM",
+      "device_configurations": [
+        "P150X4"
+      ],
+      "hf_model_id": "Qwen/Qwen3.5-27B",
+      "inference_engine": "vLLM",
+      "impl": null,
+      "status": "EXPERIMENTAL",
+      "version": "0.26.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002",
+      "service_route": "/v1/chat/completions",
+      "health_route": "/health",
+      "env_vars": {
+        "VLLM_CONFIGURE_LOGGING": "1",
+        "VLLM_RPC_TIMEOUT": "900000",
+        "VLLM_TARGET_DEVICE": "tt",
+        "TORCHDYNAMO_DISABLE": "1",
+        "TT_QWEN35_TEXT_VER": "qwen36_blackhole",
+        "HF_MODEL": "Qwen/Qwen3.5-27B",
+        "QWEN36_MAX_TOKENS_ALL_USERS": "525312"
+      },
+      "param_count": 27,
+      "tool_call_parser": "qwen3_coder",
+      "reasoning_parser": "qwen3"
     },
     {
       "model_name": "Qwen3.5-9B",
@@ -1893,15 +2103,15 @@
       "model_type": "CHAT",
       "display_model_type": "LLM",
       "device_configurations": [
-        "P150X8",
+        "P150X4",
         "P300x2"
       ],
       "hf_model_id": "Qwen/Qwen3.6-27B",
       "inference_engine": "vLLM",
       "impl": null,
       "status": "EXPERIMENTAL",
-      "version": "0.20.0",
-      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.20.0-de59f8a-03fa3af",
+      "version": "0.26.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.26.0-09acccb-6098002",
       "service_route": "/v1/chat/completions",
       "health_route": "/health",
       "env_vars": {
@@ -1951,6 +2161,27 @@
       },
       "tool_call_parser": "qwen3_coder",
       "reasoning_parser": "qwen3"
+    },
+    {
+      "model_name": "speecht5_tts",
+      "model_type": "TTS",
+      "display_model_type": "TEXT_TO_SPEECH",
+      "device_configurations": [
+        "P150",
+        "P300x2"
+      ],
+      "hf_model_id": "microsoft/speecht5_tts",
+      "inference_engine": "media",
+      "impl": null,
+      "status": "EXPERIMENTAL",
+      "version": "0.15.0",
+      "docker_image": "ghcr.io/tenstorrent/tt-media-inference-server:0.15.0-25891d3",
+      "service_route": "/v1/audio/speech",
+      "health_route": "/health",
+      "env_vars": {
+        "TT_MESH_GRAPH_DESC_PATH": "../../tt-metal/tt_metal/fabric/mesh_graph_descriptors/p150_mesh_graph_descriptor.textproto"
+      },
+      "param_count": null
     },
     {
       "model_name": "unet",

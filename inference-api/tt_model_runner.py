@@ -6,8 +6,9 @@
 
 Why a subprocess instead of an import: inference-api pins ``pydantic<2`` (FastAPI
 <0.69 requires it) while tt_kernel requires ``pydantic>=2``, so the two cannot share
-a venv. This module therefore imports nothing from inference-api — stdlib plus
-tt_kernel only — and is executed with the model-manager artifact's interpreter.
+a venv. This module therefore imports nothing from inference-api but the stdlib-only
+bare_metal module — stdlib plus tt_kernel otherwise — and is executed with the
+model-manager artifact's interpreter.
 
 Why not tt_kernel's own CLI: it has no machine-readable output. Its library layer is
 pure, so we drive that directly and emit our own NDJSON on stdout. tt_kernel's rich
@@ -32,7 +33,11 @@ import contextlib
 import json
 import os
 import re
+import secrets
 import shutil
+import signal
+import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -41,10 +46,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import bare_metal
+
 # vLLM bundles are always chat servers, so they need no Hub task lookup (see _task).
 # Which engines can be deployed at all is tt_kernel's own launcher registry; which
 # page drives a deployed bundle is TT Studio's call (community_overrides.toml).
-VLLM_KINDS = ("vllm-plugin", "vllm-fork")
+VLLM_KINDS = ("vllm-plugin", "vllm-fork", "vllm")
+
+# A v6 bundle has one launch config, which tt-model names "default".
+THIN_PROFILE = "default"
 
 # Container log lines quoted in a startup-failure message.
 _READY_TAIL_LINES = 20
@@ -176,11 +186,42 @@ def _profile_summary(manifest, profile) -> Dict[str, Any]:
     }
 
 
-def _launchable(kind: Optional[str]) -> bool:
-    """True for an engine tt-model-manager has a launcher for."""
-    from tt_kernel.launchers import KINDS
+def _thin_profile(manifest) -> Dict[str, Any]:
+    """A v6 bundle's one launch config, in ``_profile_summary``'s shape."""
+    topology = manifest.mesh.topology if manifest.mesh else None
+    resources, caps = manifest.resources, manifest.capabilities
+    return {
+        "name": THIN_PROFILE,
+        "description": None,
+        "hardware": topology.lower() if topology else None,
+        "mesh_device": None,
+        "chips_required": manifest.device_count,  # what run.sh sizes itself by
+        "port": None,
+        "max_model_len": getattr(resources, "max_model_len", None),
+        "max_num_seqs": getattr(resources, "max_num_seqs", None),
+        "tool_parser": getattr(caps, "tool_parser", None),
+        "reasoning_parser": getattr(caps, "reasoning_parser", None),
+    }
 
-    return kind in KINDS
+
+def _serving(manifest) -> Tuple[str, List[Dict[str, Any]], str]:
+    """``(kind, profiles, default profile)`` of a container package or a v6 bundle."""
+    if manifest.is_thin:
+        return manifest.deps.kind, [_thin_profile(manifest)], THIN_PROFILE
+    spec = manifest.container
+    profiles = [
+        _profile_summary(manifest, spec.resolve_profile(name))
+        for name in spec.profile_names()
+    ]
+    return spec.kind, profiles, spec.resolved_default()
+
+
+def _launchable(kind: Optional[str]) -> bool:
+    """True for an engine tt-model-manager can serve, in a container or on the host."""
+    from tt_kernel.launchers import KINDS
+    from tt_kernel.manifest import THIN_KINDS
+
+    return kind in KINDS or kind in THIN_KINDS
 
 
 def _is_hf_offline() -> bool:
@@ -239,30 +280,26 @@ def _describe(
     """Everything TT Studio needs to build a model_impl and a deploy plan."""
     from tt_kernel import container
 
-    spec = manifest.container
-    profiles = [
-        _profile_summary(manifest, spec.resolve_profile(name))
-        for name in spec.profile_names()
-    ]
-    default_profile = spec.resolved_default()
-    image = container.image_ref(manifest)
+    kind, profiles, default_profile = _serving(manifest)
+    image = None if manifest.is_thin else container.image_ref(manifest)
     weights_repo = manifest.weights.repo_id if manifest.weights else None
-    task, task_failed = _resolve_task(spec.kind, repo_id, weights_repo)
+    task, task_failed = _resolve_task(kind, repo_id, weights_repo)
     if task is None and task_failed and fallback_paths:
         task = _stored_tasks(fallback_paths).get(repo_id)
     return {
         "repo_id": repo_id,
         "name": manifest.name,
         "arch": manifest.arch,
-        "kind": spec.kind,
-        "supported": _launchable(spec.kind),
+        "kind": kind,
+        "supported": _launchable(kind),
         "task": task,
         "image": image,
-        "image_present": container.image_present(image),
+        "image_present": bool(image) and container.image_present(image),
         "weights_repo": weights_repo,
         "default_profile": default_profile,
         "profiles": profiles,
-        "tt_metal_version": (spec.built or {}).get("tt_metal_version"),
+        "tt_metal_version": manifest.tt_metal_version if manifest.is_thin
+        else (manifest.container.built or {}).get("tt_metal_version"),
     }
 
 
@@ -270,18 +307,32 @@ def _load_manifest(repo_id: str, *, allow_fetch: bool):
     """The manifest of an installed bundle, or the Hub's if fetching is allowed."""
     from tt_kernel import container_cli, hub
 
-    manifest = container_cli.load_pulled(repo_id)
+    manifest = container_cli.load_pulled(repo_id) or _installed_thin(repo_id)
     if manifest is not None:
         return manifest, True
     if not allow_fetch:
         return None, False
     with _quiet_tt_kernel():
         manifest = hub.fetch_manifest(repo_id, None)
-    if not manifest.is_container:
+    if not (manifest.is_container or manifest.is_thin):
         raise RuntimeError(
-            f"{repo_id} is not a container package; TT Studio can only deploy those"
+            f"{repo_id} is neither a container package nor a v6 bundle; "
+            "TT Studio can only deploy those"
         )
     return manifest, False
+
+
+def _installed_thin(repo_id: str):
+    """The manifest of an installed v6 bundle, or None."""
+    from tt_kernel import MANIFEST_NAME, localdb
+    from tt_kernel.manifest import Manifest
+
+    install = (localdb.get(repo_id) or {}).get("install_dir")
+    try:
+        manifest = Manifest.from_json((Path(install) / MANIFEST_NAME).read_text())
+    except (OSError, TypeError, ValueError):
+        return None
+    return manifest if manifest.is_thin else None
 
 
 # ---------------------------------------------------------------------- commands
@@ -324,31 +375,27 @@ def _catalog_entry(repo_id: str) -> Optional[Dict[str, Any]]:
 
     try:
         manifest = hub.fetch_manifest(repo_id, None)
-        if not manifest.is_container:
+        if not (manifest.is_container or manifest.is_thin):
             return None
-        spec = manifest.container
-        profiles = [
-            _profile_summary(manifest, spec.resolve_profile(name))
-            for name in spec.profile_names()
-        ]
-        default = spec.resolve_profile(None)
+        kind, profiles, default_profile = _serving(manifest)
     except Exception as e:
         emit("log", level="DEBUG", message=f"could not read manifest for {repo_id}: {e}")
         return None
+    default = next((p for p in profiles if p["name"] == default_profile), profiles[0])
     weights_repo = manifest.weights.repo_id if manifest.weights else None
-    task, task_failed = _resolve_task(spec.kind, repo_id, weights_repo)
+    task, task_failed = _resolve_task(kind, repo_id, weights_repo)
     entry: Dict[str, Any] = {
         "arch": manifest.arch,
-        "kind": spec.kind,
-        "supported": _launchable(spec.kind),
+        "kind": kind,
+        "supported": _launchable(kind),
         "task": task,
         "weights_repo": weights_repo,
-        "default_profile": spec.resolved_default(),
+        "default_profile": default_profile,
         "profiles": profiles,
         # Kept consistent with `profiles` above rather than left on the catalog row's
         # smallest verified board, which need not be the default profile's.
-        "hardware": default.hardware,
-        "chips_required": _chips_for(default.mesh_device, default.hardware),
+        "hardware": default["hardware"],
+        "chips_required": default["chips_required"],
     }
     if task is None and task_failed:
         entry["_task_unresolved"] = True
@@ -688,11 +735,12 @@ class _DownloadMonitor(threading.Thread):
         # and a download that never starts is never reported.
         downloads = []
         try:
-            files = _hub_files(self._repo_id, None, getattr(hub, "_REPO_TYPE", "model"))
-            downloads.append(_Download(
-                "pulling_image", container.image_ref(self._manifest),
-                sum(size for _, size in files), lambda: _tree_bytes(self._staging),
-            ))
+            if not self._manifest.is_thin:  # a v6 bundle has no image
+                files = _hub_files(self._repo_id, None, getattr(hub, "_REPO_TYPE", "model"))
+                downloads.append(_Download(
+                    "pulling_image", container.image_ref(self._manifest),
+                    sum(size for _, size in files), lambda: _tree_bytes(self._staging),
+                ))
         except Exception as e:  # noqa: BLE001 - progress is advisory
             emit("log", level="DEBUG", message=f"no image download size: {e}")
 
@@ -780,19 +828,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
     manifest, installed = _load_manifest(args.repo_id, allow_fetch=True)
     if manifest is None:
         raise RuntimeError(f"{args.repo_id} could not be resolved")
+    if manifest.is_thin:
+        return _serve_thin(args, manifest, installed)
 
     spec = manifest.container
-    if not _launchable(spec.kind):
-        raise RuntimeError(
-            f"bundle engine {spec.kind!r} has no launcher in this tt-model-manager build"
-        )
-
-    failures = [r for r in container.preflight(need_devices=True) if not r.ok]
-    if failures:
-        raise RuntimeError(
-            "host is not ready: "
-            + "; ".join(f"{r.name} ({r.detail})" for r in failures)
-        )
+    _require_launchable(spec.kind)
+    _require_ready_host(docker=True)
 
     profile = _resolve_profile(manifest, args.profile, args.port)
     chip_count = _chips_for(profile.mesh_device, profile.hardware)
@@ -880,6 +921,162 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _require_launchable(kind: str) -> None:
+    if not _launchable(kind):
+        raise RuntimeError(
+            f"bundle engine {kind!r} has no launcher in this tt-model-manager build"
+        )
+
+
+def _require_ready_host(*, docker: bool) -> None:
+    """Refuse a host missing what the serve needs; a v6 bundle needs no docker."""
+    from tt_kernel import container
+
+    reqs = container.preflight(need_devices=True, rootless=None if docker else False)
+    failures = [r for r in reqs if not r.ok and (docker or r.name != "docker")]
+    if failures:
+        raise RuntimeError(
+            "host is not ready: "
+            + "; ".join(f"{r.name} ({r.detail})" for r in failures)
+        )
+
+
+# ------------------------------------------------------------------ v6 bundles
+
+_TT_MODEL = str(Path(sys.executable).with_name("tt-model"))
+_THIN_START_TIMEOUT_SECONDS = 30
+# Past the host's own grace for the engine to close its mesh before a SIGKILL.
+_THIN_STOP_TIMEOUT_SECONDS = bare_metal.STOP_GRACE_SECONDS + 30
+
+
+def _thin_name(manifest) -> str:
+    """Named like tt-model-manager's containers, so both read the same in TT Studio."""
+    return f"tt-model-{manifest.name}-{THIN_PROFILE}"
+
+
+def _tt_model(*argv: str) -> str:
+    """Run tt-model-manager's CLI, streaming its output to the deploy log; returns it."""
+    process = subprocess.Popen(
+        [_TT_MODEL, *argv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True,
+    )
+    lines = []
+    for line in process.stdout:
+        sys.stderr.write(line)
+        lines.append(line)
+    if process.wait():
+        raise RuntimeError(
+            f"tt-model {' '.join(argv)} exited with code {process.returncode}; "
+            "its output is in the deployment log"
+        )
+    return "".join(lines)
+
+
+def _thin_server_pid(repo_id: str) -> Optional[int]:
+    """The server tt-model records for an installed v6 bundle, if it is running."""
+    from tt_kernel import localdb
+    from tt_kernel.cli import SERVE_PID_FILE
+
+    install = (localdb.get(repo_id) or {}).get("install_dir")
+    try:
+        pid = int((Path(install) / SERVE_PID_FILE).read_text().strip())
+        argv = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace")
+    except (OSError, TypeError, ValueError):
+        return None
+    return pid if install in argv else None
+
+
+def _free_loopback_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _serve_thin(args: argparse.Namespace, manifest, installed: bool) -> int:
+    """Install a v6 bundle and start it on the host, behind TT Studio's service port."""
+    from tt_kernel import container
+
+    _require_launchable(manifest.deps.kind)
+    _require_ready_host(docker=False)
+    # run.sh loads weights from $HF_HOME when set, else from its own install; this is
+    # the cache they are prefetched into and v5.1 containers share.
+    os.environ["HF_HOME"] = str(container.hf_home())
+    chip_count = _thin_profile(manifest)["chips_required"]
+    _resolve_device_ids(args.device_id, chip_count, THIN_PROFILE)
+    if _thin_server_pid(args.repo_id):
+        raise RuntimeError(f"{args.repo_id} is already running; stop it before redeploying")
+
+    with _download_progress(args.repo_id, manifest):
+        if not installed:
+            emit("stage", stage="model_preparation", progress=10,
+                 message=f"Installing bundle {args.repo_id}…")
+            _tt_model("pull", args.repo_id)
+        _ensure_weights(args.repo_id, manifest, no_weights=args.no_weights)
+
+    device_ids = _resolve_device_ids(args.device_id, chip_count, THIN_PROFILE)
+    name = _thin_name(manifest)
+    port = args.port or container.pick_free_port(20000)
+    engine_port = _free_loopback_port()
+    server_id = secrets.token_hex(32)
+    emit("stage", stage="container_setup", progress=60,
+         message=f"Starting {name} on port {port}…")
+    host = subprocess.Popen(
+        [
+            sys.executable, bare_metal.__file__, "--id", server_id,
+            "--repo-id", args.repo_id, "--name", name, "--port", str(port),
+            "--engine-port", str(engine_port),
+            "--devices", ",".join(str(d) for d in device_ids),
+            "--", _TT_MODEL, "--verbose", "serve", args.repo_id,
+            "--local-only", "--no-update-check", "--port", str(engine_port),
+            "--host", "127.0.0.1",  # passed through to run.sh: only the relay is exposed
+        ],
+        stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=subprocess.STDOUT,
+        env={**os.environ, "TT_VISIBLE_DEVICES": ",".join(str(d) for d in device_ids)},
+        start_new_session=True,  # outlives inference-api, as a container does
+    )
+    deadline = time.monotonic() + _THIN_START_TIMEOUT_SECONDS
+    while not any(s["id"] == server_id for s in bare_metal.running_servers()):
+        if host.poll() is not None or time.monotonic() > deadline:
+            raise RuntimeError(f"{name} did not start; its output is in the deployment log")
+        time.sleep(0.2)
+    started = dict(container_name=name, container_id=server_id, port=port,
+                   profile=THIN_PROFILE, device_ids=device_ids)
+    emit("started", image=None, bare_metal=True, **started)
+    emit("result", status="success", **started)
+    return 0
+
+
+def _stop_thin(repo_id: str, manifest) -> int:
+    """SIGTERM each server's host, which stops its engine as a container's exit would.
+
+    The host gives the engine tt-model's own grace to close its mesh before a SIGKILL,
+    so a host gone within it shut down cleanly. A server started outside TT Studio has
+    no host and is left to tt-model.
+    """
+    servers = [s for s in bare_metal.running_servers() if s.get("repo_id") == repo_id]
+    was_running = bool(servers) or _thin_server_pid(repo_id) is not None
+    if was_running and not servers:
+        _tt_model("stop", repo_id)
+    for server in servers:
+        with contextlib.suppress(OSError):
+            os.kill(server["pid"], signal.SIGTERM)
+    started, ids = time.monotonic(), {s["id"] for s in servers}
+    while ids and time.monotonic() - started < _THIN_STOP_TIMEOUT_SECONDS:
+        time.sleep(0.5)
+        ids &= {s["id"] for s in bare_metal.running_servers()}
+    if ids:
+        raise RuntimeError(f"{repo_id} did not stop within {_THIN_STOP_TIMEOUT_SECONDS}s")
+    emit(
+        "result",
+        status="success",
+        container_name=_thin_name(manifest),
+        was_running=was_running,
+        clean_shutdown=time.monotonic() - started < bare_metal.STOP_GRACE_SECONDS,
+        mesh_reset=False,
+    )
+    return 0
+
+
 def cmd_stop(args: argparse.Namespace) -> int:
     """Stop through tt_kernel so the mesh is closed (and reset) correctly.
 
@@ -892,6 +1089,8 @@ def cmd_stop(args: argparse.Namespace) -> int:
     manifest, _ = _load_manifest(args.repo_id, allow_fetch=False)
     if manifest is None:
         raise RuntimeError(f"{args.repo_id} is not installed on this host")
+    if manifest.is_thin:
+        return _stop_thin(args.repo_id, manifest)
     profile = manifest.container.resolve_profile(args.profile)
     name = container.container_name(manifest, profile)
     was_running = container.is_running(name)
