@@ -137,9 +137,15 @@ async def _host(args: argparse.Namespace, command: List[str]) -> int:
         loop.add_signal_handler(signal.SIGTERM, child.terminate)
         if stopping:
             child.terminate()
-        async with server:
+        try:
             while child.poll() is None:
                 await asyncio.sleep(_POLL_SECONDS)
+        finally:
+            # Stop accepting, but don't wait for relayed connections first: a
+            # client's keep-alive connection (TT Studio's own health checks) stays
+            # open while the engine answers, so it would hold the engine, and the
+            # chips, until the stop times out. Ending the engine closes them.
+            server.close()
         _end_group()
     finally:
         state.unlink(missing_ok=True)

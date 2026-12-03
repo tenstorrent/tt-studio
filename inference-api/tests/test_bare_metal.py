@@ -3,7 +3,10 @@
 
 """The host process that relays TT Studio's port to a v6 bundle's engine."""
 
+import contextlib
 import json
+import os
+import signal
 import socket
 import subprocess
 import sys
@@ -115,6 +118,65 @@ def test_stopping_the_host_stops_the_server(tmp_path):
         assert bare_metal.running_servers(tmp_path) == []
     finally:
         host.kill()
+
+
+_KEEPALIVE_ENGINE = """
+import socket, sys, threading
+listener = socket.socket()
+listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+listener.bind(("127.0.0.1", int(sys.argv[1])))
+listener.listen()
+
+def answer(conn):
+    with conn:
+        while data := conn.recv(1024):
+            conn.sendall(data)
+
+while True:
+    conn, _ = listener.accept()
+    threading.Thread(target=answer, args=(conn,), daemon=True).start()
+"""
+
+
+def test_a_kept_alive_client_connection_does_not_hold_up_a_stop(tmp_path):
+    """TT Studio's backend keeps a keep-alive connection open to every deployed
+    model. Stopping must still end the engine promptly instead of waiting for
+    that connection to close, which it never does while the engine answers."""
+    engine_py, engine_pid = tmp_path / "engine.py", tmp_path / "engine.pid"
+    engine_py.write_text(_KEEPALIVE_ENGINE)
+    port, engine_port = _free_port(), _free_port()
+    # Like `tt-model serve`: dies on SIGTERM and leaves its engine running.
+    launcher = f"{sys.executable} {engine_py} {engine_port} & echo $! > {engine_pid}; wait"
+    host = subprocess.Popen([
+        sys.executable, bare_metal.__file__, "--id", "abc123", "--repo-id", "ns/m",
+        "--name", "m", "--port", str(port), "--engine-port", str(engine_port),
+        "--state-dir", str(tmp_path), "--", "sh", "-c", launcher,
+    ], start_new_session=True)
+    client = None
+    try:
+        assert _wait_for(lambda: engine_pid.exists() and bare_metal.running_servers(tmp_path))
+
+        def connected():
+            nonlocal client
+            try:
+                client = socket.create_connection(("127.0.0.1", port), timeout=5)
+                client.sendall(b"ping")
+                return client.recv(1024) == b"ping"
+            except OSError:
+                return False
+
+        assert _wait_for(connected)
+        host.terminate()  # the client stays connected throughout
+        host.wait(timeout=20)
+        assert _wait_for(lambda: not _pid_alive(int(engine_pid.read_text())))
+        assert bare_metal.running_servers(tmp_path) == []
+    finally:
+        if client is not None:
+            client.close()
+        host.kill()
+        if engine_pid.exists():
+            with contextlib.suppress(OSError):
+                os.kill(int(engine_pid.read_text()), signal.SIGKILL)
 
 
 def test_a_taken_port_fails_before_the_engine_starts(tmp_path):
