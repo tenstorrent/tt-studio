@@ -164,6 +164,44 @@ export const VOICE_AGENT_DEMO: DemoLink = {
   modelType: "voice_agent",
 };
 
+/**
+ * Every demo page, in sidebar order, whether or not a model that powers it is
+ * running. The sidebar lists them all so no page is undiscoverable, and dims
+ * the ones with nothing to run them yet.
+ */
+export const ALL_DEMOS: DemoLink[] = [
+  { label: "Chat", href: "/chat", modelType: "chat" },
+  {
+    label: "Speech to Text",
+    href: "/speech-to-text",
+    modelType: "speech_recognition",
+  },
+  { label: "Text to Speech", href: "/tts", modelType: "tts" },
+  VOICE_AGENT_DEMO,
+  {
+    label: "Image Generation",
+    href: "/image-generation",
+    modelType: "image_generation",
+  },
+  {
+    label: "Video Generation",
+    href: "/video-generation",
+    modelType: "video_generation",
+  },
+  {
+    label: "Object Detection",
+    href: "/object-detection",
+    modelType: "object_detection",
+  },
+  {
+    label: "Face Recognition",
+    href: "/face-recognition",
+    modelType: "face_recognition",
+  },
+  { label: "Embedding", href: "/embedding", modelType: "embedding" },
+  { label: "Fine-tuning", href: "/training", modelType: "training" },
+];
+
 /** Icon used for a demo link in the sidebar and demo lists. */
 export function getDemoIcon(href: string): Icon {
   switch (href) {
