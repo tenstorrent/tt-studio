@@ -32,6 +32,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import bare_metal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
@@ -348,7 +349,11 @@ def create_community_router(
     @router.get("/models/{repo_id:path}")
     async def community_model(repo_id: str):
         """Deployable metadata for one bundle: profiles, mesh, chips, weights, engine."""
-        return await asyncio.to_thread(_run_query, ["inspect", repo_id])
+        catalog = _catalog_path()
+        args = ["inspect", repo_id, "--catalog", catalog]
+        if catalog != str(_CATALOG_BUNDLED) and _CATALOG_BUNDLED.exists():
+            args += ["--previous", str(_CATALOG_BUNDLED)]
+        return await asyncio.to_thread(_run_query, args)
 
     @router.post("/run")
     async def community_run(request: CommunityRunRequest):
@@ -391,6 +396,11 @@ def create_community_router(
             "job_id": job_id,
             "message": f"Deployment of {request.repo_id} started",
         }
+
+    @router.get("/servers")
+    async def community_servers():
+        """The v6 bundle servers TT Studio runs on the host, in place of containers."""
+        return {"servers": await asyncio.to_thread(bare_metal.running_servers)}
 
     @router.post("/stop")
     async def community_stop(request: CommunityStopRequest):
@@ -463,7 +473,9 @@ def create_community_router(
                     container_name = event.get("container_name")
                     fields = {}
                     if log_path and container_name:
-                        follow_container_log(container_name, log_path)
+                        # A bare-metal server already writes to the deploy log.
+                        if not event.get("bare_metal"):
+                            follow_container_log(container_name, log_path)
                         fields["docker_log_file_path"] = str(log_path)
                     _set_progress(
                         job_id,

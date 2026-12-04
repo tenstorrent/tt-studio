@@ -52,6 +52,7 @@ from .artifact_resolution import (
 )
 from .artifact_resolution import training_image_override as _training_image_override
 from .tt_inference_client import start_chat_deployment, tool_calling_launch_flags, resolve_deploy_image
+from .tt_model_client import bare_metal_servers
 from .docker_control_client import (
     ContainerNotFound,
     get_docker_client,
@@ -2786,6 +2787,9 @@ class DeploymentHistoryView(APIView):
             )
 
 
+_discovery_outage_logged = False
+
+
 class DiscoverContainersView(APIView):
     """List running containers that are candidates for registration.
 
@@ -2799,10 +2803,27 @@ class DiscoverContainersView(APIView):
     _INFRA_PREFIXES = INFRA_CONTAINER_PREFIXES
 
     def get(self, request, *args, **kwargs):
+        global _discovery_outage_logged
         try:
             docker_client = get_docker_client()
+        except ValueError as e:
+            if not _discovery_outage_logged:
+                _discovery_outage_logged = True
+                logger.warning(
+                    "DiscoverContainersView: docker-control-service unconfigured (%s); "
+                    "returning empty candidate list until service is configured",
+                    e,
+                )
+            else:
+                logger.debug("DiscoverContainersView: docker-control-service still unconfigured (%s)", e)
+            return Response([], status=status.HTTP_200_OK)
+
+        try:
             response = docker_client.list_containers(all=False)
             containers_list = response.get("containers", []) if isinstance(response, dict) else []
+
+            if _discovery_outage_logged:
+                _discovery_outage_logged = False
 
             # Containers already tracked as running/starting deployments are excluded (they're registered/managed)
             registered_ids = set()
@@ -2866,6 +2887,18 @@ class DiscoverContainersView(APIView):
             return Response(results, status=status.HTTP_200_OK)
 
         except Exception as e:
+            if is_service_unreachable(e):
+                if not _discovery_outage_logged:
+                    _discovery_outage_logged = True
+                    logger.warning(
+                        "DiscoverContainersView: docker-control-service unreachable (%s); "
+                        "returning empty candidate list until service is restored",
+                        e,
+                    )
+                else:
+                    logger.debug("DiscoverContainersView: docker-control-service still unreachable (%s)", e)
+                return Response([], status=status.HTTP_200_OK)
+
             logger.error(f"Error discovering containers: {e}")
             return Response(
                 {"status": "error", "message": str(e)},
@@ -3544,6 +3577,13 @@ def _container_liveness(container_id, truncated):
     Only a confirmed death may be recorded as one: None means docker-control-service
     could not be reached, not that the container is gone.
     """
+    try:
+        if _community_deployment_for(container_id) and any(
+            server["id"] == container_id for server in bare_metal_servers()
+        ):
+            return True
+    except requests.RequestException:
+        pass
     try:
         info = get_docker_client().get_container(container_id)
         return (info or {}).get("status") in ("running", "restarting")

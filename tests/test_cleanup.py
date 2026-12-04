@@ -420,6 +420,24 @@ class CleanupDockerSurfaceTests(unittest.TestCase):
         self.assertEqual(recorded["rm"][:3], ["docker", "rm", "-fv"])
         self.assertEqual(sorted(recorded["rm"][3:]), ["abc", "def"])
 
+    def test_bare_metal_servers_are_stopped_through_their_host(self):
+        # v6 bundle servers run on the host, so docker's sweep never sees them.
+        killed = []
+        with tempfile.TemporaryDirectory() as api_dir:
+            Path(api_dir, "bare_metal.py").write_text(
+                "STOP_GRACE_SECONDS = 0\n"
+                "listings = [[{'pid': 41}, {'pid': 42}], [{'pid': 42}]]\n"
+                "def running_servers():\n"
+                "    return listings.pop(0) if len(listings) > 1 else listings[0]\n"
+            )
+            with patch.object(_cl_rops, "INFERENCE_API_DIR", api_dir), \
+                 patch.object(_cl_rops.os, "kill", side_effect=lambda *a: killed.append(a)), \
+                 patch.object(_cl_rops.time, "sleep"):
+                stopped = run._stop_bare_metal_servers()
+
+        self.assertEqual([pid for pid, _ in killed], [41, 42])
+        self.assertEqual(stopped, 1)  # 42 outlived the stop
+
     def test_remove_tt_studio_network_containers_uses_sudo_without_access(self):
         seen_prefixes = []
 
@@ -515,6 +533,7 @@ class CleanupDockerSurfaceTests(unittest.TestCase):
 
         with patch.object(_cl_runt, "_docker_daemon_status", return_value="ok"), \
              patch.object(_cl_runt, "_remove_tt_studio_network_containers", side_effect=record_deployments), \
+             patch.object(_cl_runt, "_stop_bare_metal_servers", return_value=0), \
              patch.object(_cl_runt, "_remove_marketplace_app_containers", side_effect=record_apps), \
              patch.object(_cl_runt, "run_docker_command", side_effect=record_run_docker), \
              patch.object(_cl_runt, "cleanup_fastapi_server"), \

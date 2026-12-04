@@ -30,6 +30,11 @@ export interface DeviceStateData {
 
 export interface DeviceStateContextType {
   deviceState: DeviceStateData | null;
+  /**
+   * The devices of the last reading that listed any. A reset reports none
+   * until it finishes, and views keep showing these through it.
+   */
+  lastKnownDevices: DeviceInfo[];
   loading: boolean;
   error: string | null;
   /** Immediately re-fetch device state and reschedule polling. */

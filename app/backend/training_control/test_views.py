@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import importlib
+import stat
 import sys
 from types import ModuleType, SimpleNamespace
 
@@ -501,3 +502,34 @@ class TestTrainingJobDelete:
         for i in range(5):
             views._tombstone_job(f"job-{i}", max_entries=3)
         assert views._read_tombstoned_jobs() == {"job-2", "job-3", "job-4"}
+
+class TestCustomDatasetsDir:
+    def test_creates_training_volume_with_sticky_world_writable_mode(
+        self, tmp_path, monkeypatch, views_module
+    ):
+        views = views_module
+        monkeypatch.setattr(
+            views.backend_config, "persistent_storage_volume", str(tmp_path)
+        )
+
+        datasets_dir = views._custom_datasets_dir()
+
+        training_root = tmp_path / views.TRAINING_VOLUME_SUBDIR
+        assert datasets_dir == str(training_root / "custom_datasets")
+        assert stat.S_IMODE(training_root.stat().st_mode) == 0o1777
+        assert stat.S_IMODE((training_root / "custom_datasets").stat().st_mode) == 0o700
+
+    def test_repairs_existing_training_volume_mode(
+        self, tmp_path, monkeypatch, views_module
+    ):
+        views = views_module
+        monkeypatch.setattr(
+            views.backend_config, "persistent_storage_volume", str(tmp_path)
+        )
+        training_root = tmp_path / views.TRAINING_VOLUME_SUBDIR
+        training_root.mkdir(mode=0o755)
+        training_root.chmod(0o755)
+
+        views._custom_datasets_dir()
+
+        assert stat.S_IMODE(training_root.stat().st_mode) == 0o1777

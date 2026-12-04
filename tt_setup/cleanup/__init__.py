@@ -52,6 +52,7 @@ from tt_setup.cleanup._resource_ops import (
     _remove_path,
     _remove_tt_studio_model_volumes,
     _remove_tt_studio_network_containers,
+    _stop_bare_metal_servers,
     _write_browser_cleanup_sentinel,
 )
 
@@ -96,5 +97,6 @@ __all__ = [
     "_remove_path",
     "_remove_tt_studio_model_volumes",
     "_remove_tt_studio_network_containers",
+    "_stop_bare_metal_servers",
     "_write_browser_cleanup_sentinel",
 ]
