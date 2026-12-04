@@ -1255,24 +1255,57 @@ def _community_model_impl(con_id, con):
 
 # Health routes a community or externally-registered app may serve, preferred first.
 _COMMUNITY_HEALTH_ROUTES = ("/health", "/v1/health", "/healthz")
-_community_health_routes = {}  # container id -> route read off its OpenAPI document
+_community_health_routes = {}  # container id -> the route found for it
+# A route that answers either of these is not there: a missing path, or one that is
+# not a GET. Anything else (200, a 503 while warming, a 401) is a route that exists.
+_HEALTH_ROUTE_ABSENT = (404, 405)
+
+
+def _openapi_health_route(base):
+    """The first candidate route the app's OpenAPI document lists, or None when the
+    document is missing, unreachable or names none of them."""
+    try:
+        response = requests.get(f"http://{base}/openapi.json", timeout=2)
+        paths = response.json().get("paths")
+    except (requests.RequestException, ValueError, AttributeError):
+        return None
+    return next((r for r in _COMMUNITY_HEALTH_ROUTES if r in (paths or {})), None)
+
+
+def _probe_health_route(base):
+    """``(route, answered)``: the first candidate route the app serves, found by asking.
+
+    For an app that publishes no OpenAPI document, or leaves its health route out of
+    it. ``answered`` is False when a request fails outright, which ends the probe:
+    the app is not listening (yet), and the rest of the candidates would only wait
+    out their own timeouts.
+    """
+    for route in _COMMUNITY_HEALTH_ROUTES:
+        try:
+            status = requests.get(f"http://{base}{route}", timeout=2).status_code
+        except requests.RequestException:
+            return None, False
+        if status not in _HEALTH_ROUTE_ABSENT:
+            return route, True
+    return None, True
 
 
 def _community_health_route(con_id, base):
-    """The health route a community container serves, read once from its OpenAPI.
+    """The health route a community or registered container serves.
 
-    Until the app answers (a model still loading in its lifespan) the default is
-    probed and nothing is cached, so the badge reads "starting" rather than wrong.
+    Read off its OpenAPI document when that names one, else found by trying each
+    candidate, and kept once found. Until the app answers (a model still loading in
+    its lifespan) the default is probed and nothing is kept, so the badge reads
+    "starting" rather than wrong.
     """
     route = _community_health_routes.get(con_id)
     if route:
         return route
-    try:
-        response = requests.get(f"http://{base}/openapi.json", timeout=2)
-        paths = response.json().get("paths")
-    except (requests.RequestException, ValueError):
-        return _COMMUNITY_HEALTH_ROUTES[0]
-    route = next((r for r in _COMMUNITY_HEALTH_ROUTES if r in (paths or {})), None)
+    route = _openapi_health_route(base)
+    if route is None:
+        route, answered = _probe_health_route(base)
+        if route is None and not answered:
+            return _COMMUNITY_HEALTH_ROUTES[0]
     _community_health_routes[con_id] = route or _COMMUNITY_HEALTH_ROUTES[0]
     return _community_health_routes[con_id]
 
