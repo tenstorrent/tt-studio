@@ -14,6 +14,7 @@ from tt_setup.cleanup._resource_ops import (
     _port_owned_by_root,
     _remove_marketplace_app_containers,
     _remove_tt_studio_network_containers,
+    _stop_bare_metal_servers,
 )
 
 
@@ -53,7 +54,8 @@ def _cleanup_runtime(args, has_docker_access):
         # / weight deletion isn't blocked by running processes.
         if full_cleanup:
             with step("Stopping model deployments", spinner=False) as s:
-                removed = _remove_tt_studio_network_containers(has_docker_access)
+                removed = (_remove_tt_studio_network_containers(has_docker_access)
+                           + _stop_bare_metal_servers())
                 s.detail(f"{removed} removed") if removed else s.skip("none running")
 
         # Animated spinner so the ~5s `docker compose down` shows it's working
@@ -95,6 +97,10 @@ def _cleanup_runtime(args, has_docker_access):
     else:
         console.print("[muted]Docker isn't running — stopping host services only "
                       "(no containers to stop).[/muted]")
+        if full_cleanup:  # v6 bundle servers run without docker
+            with step("Stopping model deployments", spinner=False) as s:
+                removed = _stop_bare_metal_servers()
+                s.detail(f"{removed} removed") if removed else s.skip("none running")
 
     # Stopping the legacy root-owned inference process (started via sudo in a
     # prior run) needs sudo. Docker Control is now Compose-managed and has no

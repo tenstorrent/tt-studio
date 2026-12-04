@@ -16,6 +16,10 @@ export function useLogStream(
 ) {
   const [logs, setLogs] = useState<string[]>([]);
   const [events, setEvents] = useState<string[]>([]);
+  // every line once, in the order it arrived: `logs` and `events` split the
+  // stream by a keyword guess (nearly every line with INFO is an "event"),
+  // and errors and warnings land in both
+  const [lines, setLines] = useState<string[]>([]);
   const [metrics, setMetrics] = useState<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -37,6 +41,7 @@ export function useLogStream(
   const resetState = useCallback(() => {
     setLogs([]);
     setEvents([]);
+    setLines([]);
     setMetrics({});
     setError(null);
   }, []);
@@ -98,15 +103,18 @@ export function useLogStream(
           switch (data.type) {
             case "log":
               setLogs((prev) => [...prev, msg]);
+              setLines((prev) => [...prev, msg]);
               break;
             case "event":
               setEvents((prev) => [...prev, msg]);
+              setLines((prev) => [...prev, msg]);
               break;
             case "error":
             case "warning":
               // Errors and warnings appear in both logs and events
               setLogs((prev) => [...prev, msg]);
               setEvents((prev) => [...prev, msg]);
+              setLines((prev) => [...prev, msg]);
               break;
             case "service_unavailable":
               setError(
@@ -124,10 +132,12 @@ export function useLogStream(
               break;
             default:
               setLogs((prev) => [...prev, msg]);
+              setLines((prev) => [...prev, msg]);
               break;
           }
         } catch {
           setLogs((prev) => [...prev, event.data]);
+          setLines((prev) => [...prev, event.data]);
         }
       };
 
@@ -192,6 +202,7 @@ export function useLogStream(
   return {
     logs,
     events,
+    lines,
     metrics,
     error,
     isLoading,

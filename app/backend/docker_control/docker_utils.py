@@ -35,6 +35,10 @@ from shared_config.model_overrides import (
     VLLM_MESH_SPEC_FALLBACK as _VLLM_MESH_SPEC_FALLBACK,
 )
 from shared_config.model_type_config import ModelTypes
+from shared_config.training_volume import (
+    TRAINING_VOLUME_SUBDIR,
+    ensure_training_volume_dir,
+)
 from docker_control.artifact_resolution import (
     resolve_artifact_ref,
     resolve_override_docker_image,
@@ -45,6 +49,7 @@ from docker_control.docker_control_client import (
     is_service_unreachable,
 )
 from docker_control.models import ModelDeployment
+from docker_control.tt_model_client import bare_metal_servers
 
 CONFIG_PATH = Path(backend_config.backend_cache_root).joinpath("tenstorrent", "reset_config.json")
 logger = get_logger(__name__)
@@ -56,28 +61,20 @@ DEPLOYMENT_TIMEOUT_SECONDS = 5 * 60 * 60  # 5 hours
 FASTAPI_BASE_URL = backend_config.tt_inference_api_url
 
 # Shared host-volume subdirectory (under the TT-Studio persistent volume) that
-# training deploys bind-mount via --host-volume. 
-TRAINING_HOST_VOLUME_SUBDIR = "training_volume"
+# training deploys bind-mount via --host-volume.
+TRAINING_HOST_VOLUME_SUBDIR = TRAINING_VOLUME_SUBDIR
 
 
-def get_training_host_volume() -> str:
+def get_training_host_volume(*, strict: bool = False) -> str:
     """
     Host path passed to run.py as --host-volume for training deploys.
     """
-    internal_dir = os.path.join(
-        backend_config.persistent_storage_volume, TRAINING_HOST_VOLUME_SUBDIR
+    ensure_training_volume_dir(
+        backend_config.persistent_storage_volume,
+        host_persistent_storage_volume=backend_config.host_peristent_storage_volume,
+        strict=strict,
+        log=logger,
     )
-    if not os.path.isdir(internal_dir):
-        try:
-            os.makedirs(internal_dir, exist_ok=True)
-            # Dir is created root-owned, but the host user (run.py) and container
-            # (uid 1000) also write here. Sticky world-writable 01777 lets both
-            # write while blocking cross-user deletes.
-            os.chmod(internal_dir, 0o1777)
-        except OSError as e:
-            logger.warning(
-                "Could not create training host-volume dir %s: %s", internal_dir, e
-            )
     return os.path.join(
         backend_config.host_peristent_storage_volume, TRAINING_HOST_VOLUME_SUBDIR
     )
@@ -668,7 +665,7 @@ def run_container(impl, weights_id, device_id=0, host_port=None, use_image_overr
             payload["impl"] = inference_impl
 
         if impl.model_type == ModelTypes.TRAINING:
-            payload["host_volume"] = get_training_host_volume()
+            payload["host_volume"] = get_training_host_volume(strict=True)
         elif host_weights_dir:
             payload["host_weights_dir"] = host_weights_dir
             payload["custom_weights"] = derive_custom_weights_label(host_weights_dir)
@@ -962,6 +959,7 @@ def get_managed_containers():
     # this it never appears in the listing and get_canonical_deployments
     # reconciles its perfectly healthy record to "stopped".
     registered_ids, registered_names = set(), set()
+    community_active = community_stale = False
     try:
         for dep in ModelDeployment.objects.filter(status__in=["starting", "running"]):
             if dep.container_id:
@@ -969,8 +967,28 @@ def get_managed_containers():
                 registered_ids.add(dep.container_id[:12])
             if dep.container_name:
                 registered_names.add(dep.container_name)
+            community_active = community_active or bool(dep.community_model_id)
+        # A dead record's server may still be alive, to be re-adopted like a container.
+        community_stale = any(
+            dep.community_model_id
+            for dep in ModelDeployment.objects.filter(status__in=["dead", "exited"])
+        )
     except Exception as e:
         logger.warning(f"Could not load registered containers: {e}")
+
+    # A v6 community bundle runs on the host, not in a container; listed alongside
+    # them, it is matched to its record like any registered container.
+    # Unlisted, a running one would be reconciled to stopped, so only a stale record's
+    # re-adoption may do without the listing.
+    if community_active or community_stale:
+        try:
+            servers = bare_metal_servers()
+        except requests.RequestException:
+            if community_active:
+                raise
+            servers = []
+        containers_list = containers_list + [_bare_metal_container(s) for s in servers]
+        registered_ids.update(s["id"] for s in servers)  # only TT Studio starts them
 
     managed_containers = []
 
@@ -1029,6 +1047,30 @@ def get_managed_containers():
                 managed_containers.append(container)
 
     return managed_containers
+
+
+def _bare_metal_container(server):
+    """A v6 bundle's host server in docker-control's container shape.
+
+    Its port is published on the host, so the backend reaches it the way it reaches
+    inference-api: through host.docker.internal.
+    """
+    port = server["port"]
+    return {
+        "id": server["id"],
+        "name": server["name"],
+        "status": "running",
+        "image_tags": [],
+        "Config": {"Labels": {TT_MODEL_LABEL: server["repo_id"]}, "Env": []},
+        "NetworkSettings": {
+            "Ports": {f"{port}/tcp": [{"HostIp": "0.0.0.0", "HostPort": str(port)}]},
+            "Networks": {
+                backend_config.docker_bridge_network_name: {
+                    "DNSNames": ["host.docker.internal"]
+                }
+            },
+        },
+    }
 
 
 def get_port_mappings(managed_containers):
@@ -1208,9 +1250,8 @@ def _community_model_impl(con_id, con):
     return impl
 
 
-# Health routes a community app may serve, preferred first. Each tt-dit app picks its
-# own (Qwen-Image serves /health, Fish S2 Pro /v1/health) and the manifest does not say.
-_COMMUNITY_HEALTH_ROUTES = ("/health", "/v1/health")
+# Health routes a community or externally-registered app may serve, preferred first.
+_COMMUNITY_HEALTH_ROUTES = ("/health", "/v1/health", "/healthz")
 _community_health_routes = {}  # container id -> route read off its OpenAPI document
 
 
@@ -1409,7 +1450,7 @@ def _enrich_container_with_model_impl(con, con_id):
                 except (ValueError, IndexError):
                     pass
         health_route = model_impl.health_route
-        if getattr(model_impl, "is_community", False):
+        if getattr(model_impl, "is_community", False) or getattr(model_impl, "is_external", False):
             health_route = _community_health_route(con_id, f"{hostname}:{actual_port}")
         con["internal_url"] = f"{hostname}:{actual_port}{model_impl.service_route}"
         con["health_url"] = f"{hostname}:{actual_port}{health_route}"

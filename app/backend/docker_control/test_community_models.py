@@ -515,6 +515,16 @@ class CommunityHealthRouteTests(unittest.TestCase):
         self.assertEqual(route, "/health")
         self.assertNotIn("c4", self.docker_utils._community_health_routes)
 
+    def test_healthz_is_found_when_it_is_the_only_route(self):
+        route, _ = self._route("c5", {"paths": {"/healthz": {}, "/generate": {}}})
+        self.assertEqual(route, "/healthz")
+
+    def test_a_registered_dit_video_server_uses_v1_health(self):
+        # tt-dit's LTX video server: /health 404s, /v1/health and /healthz answer.
+        paths = {"/v1/health": {}, "/healthz": {}, "/v1/videos/generations": {}}
+        route, _ = self._route("c6", {"paths": paths})
+        self.assertEqual(route, "/v1/health")
+
 
 class VerifiedCatalogTests(unittest.TestCase):
     """A community deploy is checked against the verified catalog, as a catalog

@@ -64,7 +64,7 @@ export function VoiceAgentSettings({ value, onSave }: VoiceAgentSettingsProps) {
   return (
     <div className="flex flex-col h-full">
       <SheetHeader>
-        <SheetTitle className="font-['Bricolage_Grotesque']">Assistant Prompt</SheetTitle>
+        <SheetTitle className="font-[family-name:'Bricolage_Grotesque']">Assistant Prompt</SheetTitle>
         <SheetDescription>
           Tune how the voice assistant behaves. Changes apply to the next turn and are saved in this browser.
         </SheetDescription>

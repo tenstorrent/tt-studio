@@ -32,16 +32,11 @@ def hugging_face_access_refusal(hf_repo: Optional[str]) -> Refusal:
     if not hf_repo or "/" not in hf_repo:
         return None
 
-    from api.hf_access import _check_repo, _status_from_code
+    from api.hf_access import _probe_repo, _status_from_code
     from shared_config.user_config import get_hf_token
 
     token = get_hf_token()
-    code = _check_repo(token or "", hf_repo)
-    # diffusers repos (FLUX/Wan) have no root config.json and 404; retry with
-    # model_index.json so a gated diffusers repo still surfaces denied/auth_failed
-    # instead of a false "error".
-    if code == 404:
-        code = _check_repo(token or "", hf_repo, "model_index.json")
+    code = _probe_repo(token or "", hf_repo)
     status_str = _status_from_code(code)
 
     if status_str in ("denied", "auth_failed"):
