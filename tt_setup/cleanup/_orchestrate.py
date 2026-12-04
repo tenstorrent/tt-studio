@@ -39,17 +39,20 @@ from tt_setup.cleanup._resource_ops import (
 def _print_preserved_summary(has_docker_access):
     """Panel summarising what a plain --stop leaves in place, with a clear
     next-step for wiping it — so users aren't left guessing what survived."""
-    if _docker_daemon_status() in ("down", "missing"):
+    # v6 community bundles run on the host, so they keep serving whether or not
+    # Docker is up: ask first, and only fall back to "Docker not running" when
+    # nothing else is found.
+    docker_down = _docker_daemon_status() in ("down", "missing")
+    names = _deployed_model_names(False if docker_down else has_docker_access)
+    if names:
+        more = "…" if len(names) > 1 else ""
+        models = f"[accent]{len(names)} still running[/accent][muted] · {names[0]}{more}[/muted]"
+    elif docker_down:
         models = "[muted]none (Docker not running)[/muted]"
+    elif names is None:
+        models = "[muted]left running (not checked)[/muted]"
     else:
-        names = _deployed_model_names(has_docker_access)
-        if names is None:
-            models = "[muted]left running (not checked)[/muted]"
-        elif not names:
-            models = "[muted]none running[/muted]"
-        else:
-            more = "…" if len(names) > 1 else ""
-            models = f"[accent]{len(names)} still running[/accent][muted] · {names[0]}{more}[/muted]"
+        models = "[muted]none running[/muted]"
 
     rows = [
         ("Model deployments", models),

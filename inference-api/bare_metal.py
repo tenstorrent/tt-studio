@@ -45,13 +45,30 @@ def running_servers(state_dir: Path = STATE_DIR) -> List[Dict[str, Any]]:
     return servers
 
 
+def _argv(pid: Any) -> List[str]:
+    """The command line of ``pid``; empty when no such process is visible."""
+    try:
+        pid = int(pid)
+        return Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\0")
+    except (TypeError, ValueError):
+        return []
+    except OSError:
+        pass
+    if Path("/proc/self").exists():  # procfs is mounted and has no such process
+        return []
+    try:  # no procfs (a macOS dev machine): ask ps instead
+        done = subprocess.run(
+            ["ps", "-ww", "-o", "command=", "-p", str(pid)],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return done.stdout.split()
+
+
 def _alive(pid: Any, server_id: Any) -> bool:
     """Whether ``pid`` is still this server's host, not a reused pid."""
-    try:
-        argv = Path(f"/proc/{int(pid)}/cmdline").read_bytes().decode(errors="replace")
-    except (OSError, TypeError, ValueError):
-        return False
-    return str(server_id) in argv.split("\0")
+    return str(server_id) in _argv(pid)
 
 
 def _group_members() -> List[int]:
