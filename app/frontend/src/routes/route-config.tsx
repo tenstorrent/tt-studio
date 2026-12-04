@@ -66,7 +66,7 @@ import CanvasPage from "../pages/CanvasPage";
 import VideoGenPage from "../pages/VideoGenPage";
 import TrainingPage from "../pages/TrainingPage";
 import TrainingJobDetailPage from "../pages/TrainingJobDetailPage";
-import AppsPage from "../pages/AppsPage";
+import AppsPage from "@/src/vesper/pages/apps";
 import WhatsNewPage from "@/src/vesper/pages/whats-new";
 
 // Define route configuration type
