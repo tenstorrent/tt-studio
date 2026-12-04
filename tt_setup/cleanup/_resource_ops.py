@@ -603,6 +603,39 @@ def _deployed_model_names(has_docker_access):
     return docker + host
 
 
+def _docker_shared_inventory(has_docker_access):
+    """How many Docker objects --purge-all removes machine-wide.
+
+    Volumes (`volume_id_*`, `tt_studio_*_data`), image refs and the deployment
+    containers on tt_studio_network are plain Docker objects: they carry no label
+    saying which TT-Studio checkout made them and their names are the same for every
+    checkout, so purging them reaches every install on this machine, not just this
+    one. Host bundles are not counted: their records live in this install's tree.
+    Zeros when docker can't be queried.
+    """
+    counts = {"model_volumes": 0, "app_volumes": 0, "images": 0, "deployments": 0}
+    sudo_prefix = ["sudo"] if not has_docker_access else []
+    try:
+        volumes = subprocess.run(
+            sudo_prefix + ["docker", "volume", "ls", "-q"],
+            capture_output=True, text=True, check=False,
+        ).stdout.split()
+        counts["model_volumes"] = sum(1 for v in volumes if _is_model_volume(v))
+        counts["app_volumes"] = sum(1 for v in volumes if _is_marketplace_app_volume(v))
+        images = set()
+        for ref in _CLEANUP_IMAGE_REFS:
+            listed = subprocess.run(
+                sudo_prefix + ["docker", "image", "ls", "--filter", f"reference={ref}", "-q"],
+                capture_output=True, text=True, check=False,
+            )
+            images.update(listed.stdout.split())
+        counts["images"] = len(images)
+        counts["deployments"] = len(_docker_deployment_names(has_docker_access) or [])
+    except Exception:
+        return {key: 0 for key in counts}
+    return counts
+
+
 def _running_container_names(has_docker_access):
     """Names of ALL running containers, no image filter — used to verify
     deployment records against reality (a record's `status: "running"` may be
