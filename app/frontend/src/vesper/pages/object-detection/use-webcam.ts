@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 import { useState, useRef, useCallback, useEffect } from "react";
-import { startCapture, stopCapture, sendSnapshot } from "../utils/webcamUtils";
-import { Detection, DetectionMetadata } from "../types/objectDetection";
+import { startCapture, stopCapture, sendSnapshot } from "./webcam-utils";
+import type { Detection, DetectionMetadata } from "./types";
 
 export const useWebcam = (
   setDetections: (data: {
@@ -13,7 +13,11 @@ export const useWebcam = (
   setIsLoading: (isLoading: boolean) => void,
   setIsStreaming: (isStreaming: boolean) => void,
   setIsCameraOn: (isCameraOn: boolean) => void,
-  modelID: string
+  modelID: string,
+  /** Told about camera and inference failures so the page can show them */
+  onError?: (error: unknown) => void,
+  /** Told when a frame was processed without a failure */
+  onFrameOk?: () => void
 ) => {
   const [isCapturing, setIsCapturing] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -31,15 +35,17 @@ export const useWebcam = (
     processingRef.current = true;
     try {
       await sendSnapshot(videoRef, setDetections, modelIDRef.current);
+      onFrameOk?.();
     } catch (error) {
       console.error("Error sending snapshot:", error);
+      onError?.(error);
     } finally {
       processingRef.current = false;
       if (isLiveRef.current) {
         requestAnimationFrame(processFrame);
       }
     }
-  }, [setDetections]);
+  }, [setDetections, onError, onFrameOk]);
 
   const handleStartCapture = useCallback(async () => {
     setIsCapturing(true);
@@ -57,6 +63,12 @@ export const useWebcam = (
       console.error("Error accessing webcam:", error);
       setIsLoading(false);
       isLiveRef.current = false;
+      // fall back to the start state instead of an empty video
+      setIsCapturing(false);
+      setLiveMode(false);
+      setIsStreaming(false);
+      setIsCameraOn(false);
+      onError?.(error);
     }
   }, [
     setDetections,
@@ -65,6 +77,7 @@ export const useWebcam = (
     setIsStreaming,
     setIsCameraOn,
     processFrame,
+    onError,
   ]);
 
   const handleStopCapture = useCallback(() => {

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 import axios from "axios";
-import { Detection, DetectionMetadata } from "../types/objectDetection";
-import { InferenceRequest } from "../types/objectDetection";
+import type { Detection, DetectionMetadata, InferenceRequest } from "./types";
 
 export const runInference = async (
   request: InferenceRequest,
