@@ -34,6 +34,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -986,6 +987,14 @@ def _thin_server_pid(repo_id: str) -> Optional[int]:
     return pid if install in argv else None
 
 
+def _checked_repo_id(repo_id: str) -> str:
+    """``repo_id``, once it fully matches _REPO_ID; it then holds no character shlex
+    would quote, nor a leading "-" that a command would read as an option."""
+    if not _REPO_ID.fullmatch(repo_id):
+        raise ValueError(f"invalid repo id: {repo_id!r}")
+    return repo_id
+
+
 def _free_loopback_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -1006,11 +1015,14 @@ def _serve_thin(args: argparse.Namespace, manifest, installed: bool) -> int:
     if _thin_server_pid(args.repo_id):
         raise RuntimeError(f"{args.repo_id} is already running; stop it before redeploying")
 
+    # Checked again where it reaches a command line; a valid id holds no character
+    # shlex would quote, so quoting it changes nothing.
+    repo_id = shlex.quote(_checked_repo_id(args.repo_id))
     with _download_progress(args.repo_id, manifest):
         if not installed:
             emit("stage", stage="model_preparation", progress=10,
                  message=f"Installing bundle {args.repo_id}…")
-            _tt_model("pull", args.repo_id)
+            _tt_model("pull", repo_id)
         _ensure_weights(args.repo_id, manifest, no_weights=args.no_weights)
 
     device_ids = _resolve_device_ids(args.device_id, chip_count, THIN_PROFILE)
@@ -1020,16 +1032,15 @@ def _serve_thin(args: argparse.Namespace, manifest, installed: bool) -> int:
     server_id = secrets.token_hex(32)
     emit("stage", stage="container_setup", progress=60,
          message=f"Starting {name} on port {port}…")
+    # The host runs tt-model serve for the bundle itself and checks all it is told. None
+    # of these values holds a character shlex would quote, so quoting changes nothing.
     host = subprocess.Popen(
         [
             sys.executable, bare_metal.__file__, "--id", server_id,
-            "--repo-id", args.repo_id, "--name", name, "--port", str(port),
-            "--engine-port", str(engine_port),
-            "--devices", ",".join(str(d) for d in device_ids),
-            "--job-id", args.job_id or "", "--await-commit",
-            "--", _TT_MODEL, "--verbose", "serve", args.repo_id,
-            "--local-only", "--no-update-check", "--port", str(engine_port),
-            "--host", "127.0.0.1",  # passed through to run.sh: only the relay is exposed
+            "--repo-id", repo_id, "--name", shlex.quote(name),
+            "--port", shlex.quote(str(port)), "--engine-port", str(engine_port),
+            "--devices", shlex.quote(",".join(str(d) for d in device_ids)),
+            "--job-id", shlex.quote(args.job_id) if args.job_id else "", "--await-commit",
         ],
         # The host's engine starts on our word (below), so a deploy cancelled while
         # the host is coming up, which kills this process, leaves neither behind.
