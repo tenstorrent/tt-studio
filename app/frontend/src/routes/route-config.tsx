@@ -63,7 +63,7 @@ import WelcomePage from "@/src/vesper/pages/welcome";
 import WorkflowsPage from "../pages/WorkflowsPage";
 import CanvasPage from "../pages/CanvasPage";
 import VideoGenPage from "../pages/VideoGenPage";
-import TrainingPage from "../pages/TrainingPage";
+import FineTuningPage from "@/src/vesper/pages/fine-tuning";
 import TrainingJobDetailPage from "../pages/TrainingJobDetailPage";
 import AppsPage from "../pages/AppsPage";
 
@@ -200,7 +200,7 @@ export const getRoutes = (): RouteConfig[] => {
     },
     {
       path: "/training",
-      element: <TrainingPage />,
+      element: <FineTuningPage />,
       condition: true,
     },
     {
