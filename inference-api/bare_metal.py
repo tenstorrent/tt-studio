@@ -7,6 +7,8 @@
 The engine is served on loopback (some bundles' run.sh can bind nothing else), so
 this relays TT Studio's service port to it and records the server in a state file
 that inference-api lists. Like a container's exit, the host's ends the engine too.
+The only engine it runs is ``tt-model serve`` for the bundle it is given, and it
+checks everything it is told before using it.
 Stdlib only: it runs under the tt-model-manager interpreter and inference-api's.
 """
 
@@ -17,14 +19,28 @@ import asyncio
 import contextlib
 import json
 import os
+import re
+import shlex
 import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 STATE_DIR = Path(__file__).resolve().parent.parent / ".artifacts" / "tt-model-servers"
+
+# tt-model-manager's CLI. The runner starts the host with tt-model-manager's own
+# interpreter, so this is the tt-model the runner itself uses.
+ENGINE = str(Path(sys.executable).with_name("tt-model"))
+
+# What a host may be told, as the runner checks it. A name never begins with "-", which
+# a command would read as an option, and none holds a character shlex would quote.
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_REPO_ID = re.compile(rf"{_NAME.pattern}/{_NAME.pattern}")
+_SERVER_ID = re.compile(r"[0-9a-f]+")
+_DEVICES = re.compile(r"[0-9]+(?:,[0-9]+)*")
+_PORT = re.compile(r"[0-9]{1,5}")
 
 _CHUNK = 64 * 1024
 _POLL_SECONDS = 1.0
@@ -102,7 +118,23 @@ async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
         writer.close()
 
 
-async def _host(args: argparse.Namespace, command: List[str]) -> int:
+def _is_port(value: str) -> bool:
+    return bool(_PORT.fullmatch(value)) and 1 <= int(value) <= 65535
+
+
+def engine_command(repo_id: str, engine_port: str) -> List[str]:
+    """``tt-model serve`` for the bundle ``repo_id`` on loopback ``engine_port``: the
+    only command a host runs. Both are command-line tokens, checked again here."""
+    if not _REPO_ID.fullmatch(repo_id) or not _is_port(engine_port):
+        raise ValueError(f"invalid engine arguments: {repo_id!r} {engine_port!r}")
+    return [
+        ENGINE, "--verbose", "serve", repo_id, "--local-only", "--no-update-check",
+        "--port", engine_port,
+        "--host", "127.0.0.1",  # passed through to run.sh: only the relay is exposed
+    ]
+
+
+async def _host(args: argparse.Namespace) -> int:
     async def relay(client_reader, client_writer):
         try:
             engine_reader, engine_writer = await asyncio.open_connection(
@@ -133,6 +165,9 @@ async def _host(args: argparse.Namespace, command: List[str]) -> int:
         "started_at": time.time(),
     }))
     try:
+        # main() checked both to characters shlex leaves as they are, so quoting them
+        # changes nothing; no value reaches the engine's command line unquoted.
+        command = engine_command(shlex.quote(args.repo_id), shlex.quote(str(args.engine_port)))
         child = subprocess.Popen(command)
         loop.add_signal_handler(signal.SIGTERM, child.terminate)
         if stopping:
@@ -152,21 +187,35 @@ async def _host(args: argparse.Namespace, command: List[str]) -> int:
     return child.returncode
 
 
+def _matching(pattern: re.Pattern, what: str, *, optional: bool = False) -> Callable[[str], str]:
+    """An argparse type accepting only values that fully match ``pattern`` (or are
+    empty, when ``optional``)."""
+    def check(value: str) -> str:
+        if not (optional and value == "") and not pattern.fullmatch(value):
+            raise argparse.ArgumentTypeError(f"invalid {what}: {value!r}")
+        return value
+    return check
+
+
+def _port(value: str) -> int:
+    """An argparse type accepting a TCP port number, 1 to 65535."""
+    if not _is_port(value):
+        raise argparse.ArgumentTypeError(f"invalid port: {value!r}")
+    return int(value)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="bare_metal", description=__doc__)
-    parser.add_argument("--id", required=True)
-    parser.add_argument("--repo-id", required=True)
-    parser.add_argument("--name", required=True)
-    parser.add_argument("--port", type=int, required=True)
-    parser.add_argument("--engine-port", type=int, required=True)
-    parser.add_argument("--devices", default="")
+    parser.add_argument("--id", required=True, type=_matching(_SERVER_ID, "server id"))
+    parser.add_argument("--repo-id", required=True, type=_matching(_REPO_ID, "repo id"))
+    parser.add_argument("--name", required=True, type=_matching(_NAME, "name"))
+    parser.add_argument("--port", type=_port, required=True)
+    parser.add_argument("--engine-port", type=_port, required=True)
+    parser.add_argument("--devices", default="",
+                        type=_matching(_DEVICES, "device list", optional=True))
     parser.add_argument("--state-dir", type=Path, default=STATE_DIR)
-    parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
-    command = args.command[1:] if args.command[:1] == ["--"] else args.command
-    if not command:
-        parser.error("no server command given after --")
-    return asyncio.run(_host(args, command))
+    return asyncio.run(_host(args))
 
 
 if __name__ == "__main__":

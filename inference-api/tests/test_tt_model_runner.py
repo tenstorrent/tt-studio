@@ -506,14 +506,32 @@ class TestThinBundles:
         assert ran == [("pull", "ns/m")]
         assert fake_tt_kernel["weights"] == "ns/m"
         argv = launched["argv"]
+        assert argv[:2] == [sys.executable, runner.bare_metal.__file__]
+        assert argv[argv.index("--repo-id") + 1] == "ns/m"
         assert argv[argv.index("--port") + 1] == "20001"
-        assert argv[argv.index("--") + 2:argv.index("--") + 5] == ["--verbose", "serve", "ns/m"]
-        assert "--local-only" in argv
-        assert argv[argv.index("--host") + 1] == "127.0.0.1"
+        assert argv[argv.index("--devices") + 1] == "0,1,2,3"
+        # The host builds tt-model's command itself; it is given none.
+        assert "--" not in argv and runner._TT_MODEL not in argv
         assert launched["env"]["TT_VISIBLE_DEVICES"] == "0,1,2,3"
         started, result = dict(events)["started"], dict(events)["result"]
         assert started["bare_metal"] and started["container_name"] == "tt-model-qwen-regen-default"
         assert result["container_id"] == started["container_id"]
+
+    @pytest.mark.parametrize("repo_id", ["-ns/m", "ns/m;id", "ns/m --help"])
+    def test_an_unchecked_repo_id_reaches_no_command(self, fake_tt_kernel, monkeypatch,
+                                                      events, repo_id):
+        monkeypatch.setenv("HF_HOME", "/hf")
+        sys.modules["tt_kernel"].container.hf_home = lambda: Path("/hf")
+        monkeypatch.setattr(runner, "_require_ready_host", lambda **kw: None)
+        monkeypatch.setattr(runner, "_thin_server_pid", lambda repo_id: None)
+        ran = []
+        monkeypatch.setattr(runner, "_tt_model", lambda *argv: ran.append(argv) or "")
+        monkeypatch.setattr(runner.subprocess, "Popen", lambda *a, **kw: ran.append(a))
+        args = types.SimpleNamespace(repo_id=repo_id, profile=None, port=20001,
+                                     device_id="0,1,2,3", no_weights=False, wait_ready=False)
+        with pytest.raises(ValueError, match="invalid repo id"):
+            runner._serve_thin(args, self._manifest(), installed=False)
+        assert ran == []
 
     def _stop(self, monkeypatch, listings, pid=None):
         listings = iter(listings)
