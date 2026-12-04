@@ -88,6 +88,7 @@ export const KNOWLEDGE_BASE_PATH = "/rag-management";
 export const SETTINGS_PATH = "/settings";
 export const WHATS_NEW_PATH = "/whats-new";
 export const REGISTER_MODEL_PATH = "/register-model";
+export const APPS_PATH = "/apps";
 
 // Function to generate routes based on environment variables
 export const getRoutes = (): RouteConfig[] => {
@@ -102,6 +103,7 @@ export const getRoutes = (): RouteConfig[] => {
       path: REGISTER_MODEL_PATH,
       element: <RegisterModelPage />,
       condition: true,
+      title: "Register Model",
     },
     {
       path: DEPLOYMENTS_PATH,
@@ -125,16 +127,19 @@ export const getRoutes = (): RouteConfig[] => {
       path: "/logs",
       element: <LogsPage />,
       condition: true,
+      title: "Logs",
     },
     {
       path: "/object-detection",
       element: <ObjectDetectionPage />,
       condition: true,
+      title: "Object Detection",
     },
     {
       path: "/face-recognition",
       element: <FaceRecognitionPage />,
       condition: true,
+      title: "Face Recognition",
     },
     {
       path: "/deployed-home",
@@ -150,18 +155,19 @@ export const getRoutes = (): RouteConfig[] => {
       path: "/image-generation",
       element: <ImageGenPage />,
       condition: true,
+      title: "Image Generation",
     },
     {
       path: "/voice-agent",
       element: <VoiceAgentPage />,
       condition: true,
-      title: "Voice Agent"
+      title: "Voice Agent",
     },
     {
       path: "/speech-to-text",
       element: <SpeechToTextPage />,
       condition: true,
-      title: "Speech to Text"
+      title: "Speech to Text",
     },
     {
       path: "/ocr",
@@ -172,7 +178,7 @@ export const getRoutes = (): RouteConfig[] => {
       path: "/api-info/:modelId",
       element: <ApiPage />,
       condition: true,
-      title: 'API'
+      title: "API",
     },
     {
       path: DEPLOYMENT_HISTORY_PATH,
@@ -190,6 +196,7 @@ export const getRoutes = (): RouteConfig[] => {
       path: "/embedding",
       element: <EmbeddingPage />,
       condition: true,
+      title: "Embedding",
     },
     {
       path: "/workflows",
@@ -205,11 +212,13 @@ export const getRoutes = (): RouteConfig[] => {
       path: "/video-generation",
       element: <VideoGenPage />,
       condition: true,
+      title: "Video Generation",
     },
     {
       path: "/training",
       element: <TrainingPage />,
       condition: true,
+      title: "Fine-tuning",
     },
     {
       path: "/training/:jobId",
@@ -217,9 +226,10 @@ export const getRoutes = (): RouteConfig[] => {
       condition: true,
     },
     {
-      path: "/apps",
+      path: APPS_PATH,
       element: <AppsPage />,
       condition: true,
+      title: "Apps",
     },
     {
       // Redirect old voice-pipeline route to voice-agent
