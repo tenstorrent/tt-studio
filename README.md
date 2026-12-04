@@ -64,7 +64,7 @@ python3 run.py
 A few flags are worth knowing:
 
 - **`python3 run.py --dev`** — development mode: mounts your local source so the backend and frontend hot-reload as you edit.
-- **`python3 run.py --purge-all`** — tear everything down and wipe the persistent volume and `.env` for a clean slate. (Use `--stop` instead to stop the containers but keep your data.)
+- **`python3 run.py --purge-all`** — tear everything down and wipe the persistent volume and `.env` for a clean slate. (Use `--stop` instead to stop the containers but keep your data. Add `--keep-hf-cache` to leave your downloaded Hugging Face model weights in place.)
 - **`python3 run.py --report-bug`** — bundle your logs into a ZIP and write a ready-to-send email to support@tenstorrent.com with the ZIP already attached (`logs/tt-studio-bug-report-ttbr-*.eml`) — open it in your mail client and send (also offered automatically if setup errors out).
 - **`python3 run.py --install-shortcut`** — add a `tt-studio` shell shortcut so you can launch from any directory without typing `python run.py`.
 

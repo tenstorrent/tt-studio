@@ -34,7 +34,7 @@ def _build_args(**overrides):
         device_id=None, headless=False, browser=False, fix_docker=False, configure_env=False,
         status=False, logs=False, info=False, report_bug=False,
         install_shortcut=False, accept_terms=False, switch=None,
-        uninstall=False, purge_model=None, stop_model=None,
+        uninstall=False, purge_model=None, stop_model=None, keep_hf_cache=False,
     )
     defaults.update(overrides)
     return SimpleNamespace(**defaults)
@@ -222,6 +222,7 @@ def _entry(
     purge_all: bool = typer.Option(False, "--purge-all", help="Stop and wipe everything incl. persistent data and .env.", rich_help_panel="Reset (--purge-all)"),
     purge_model: Optional[List[str]] = typer.Option(None, "--purge-model", metavar="MODEL", help="Uninstall one model: weights, volume, env, container (image if unshared). Repeatable; bare --purge-model opens an interactive picker.", rich_help_panel="Reset (--purge-all)"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip the --purge-all / --purge-model confirmation prompt.", rich_help_panel="Reset (--purge-all)"),
+    keep_hf_cache: bool = typer.Option(False, "--keep-hf-cache", help="With --purge-all / --uninstall: leave downloaded Hugging Face model weights in place.", rich_help_panel="Reset (--purge-all)"),
     uninstall: bool = typer.Option(False, "--uninstall", help="Full uninstall: run the --purge-all teardown and remove the `tt-studio` shell shortcut.", rich_help_panel="Reset (--purge-all)"),
     # ── Advanced (less-common setup/runtime knobs) ───────────────────────────
     reconfigure: bool = typer.Option(False, "--reconfigure", help="Reset preferences and reconfigure all options.", rich_help_panel="Advanced"),
@@ -287,6 +288,7 @@ def _entry(
         report_bug=report_bug, install_shortcut=install_shortcut,
         accept_terms=accept_terms, switch=switch, uninstall=uninstall,
         purge_model=list(purge_model or []), stop_model=list(stop_model or []),
+        keep_hf_cache=keep_hf_cache,
         make_rc_branch=make_rc_branch, update_rc_branch=update_rc_branch,
         merge_rc_branch=merge_rc_branch,
     )
