@@ -16,6 +16,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlunsplit
 
 import requests
 from board_control.services import SystemResourceService
@@ -1295,11 +1296,29 @@ _community_health_routes = {}  # container id -> the route found for it
 _HEALTH_ROUTE_ABSENT = (404, 405)
 
 
+# Local containers, and servers registered on the Docker network, serve plain HTTP:
+# Studio reaches them over the host's own bridge network.
+_CONTAINER_SCHEME = "http"
+# A container's address as Studio resolves it: a DNS name (or IP address) and a port.
+_CONTAINER_BASE = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*):([0-9]{1,5})")
+
+
+def _container_url(base, path):
+    """The URL of ``path`` on the container at ``base`` (``host:port``).
+
+    Raises ValueError when ``base`` is not a ``host:port`` address.
+    """
+    match = _CONTAINER_BASE.fullmatch(base or "")
+    if not match or not 0 < int(match.group(2)) <= 65535:
+        raise ValueError(f"not a container address: {base!r}")
+    return urlunsplit((_CONTAINER_SCHEME, base, path, "", ""))
+
+
 def _openapi_health_route(base):
     """The first candidate route the app's OpenAPI document lists, or None when the
     document is missing, unreachable or names none of them."""
     try:
-        response = requests.get(f"http://{base}/openapi.json", timeout=2)
+        response = requests.get(_container_url(base, "/openapi.json"), timeout=2)
         paths = response.json().get("paths")
     except (requests.RequestException, ValueError, AttributeError):
         return None
@@ -1312,12 +1331,12 @@ def _probe_health_route(base):
     For an app that publishes no OpenAPI document, or leaves its health route out of
     it. ``answered`` is False when a request fails outright, which ends the probe:
     the app is not listening (yet), and the rest of the candidates would only wait
-    out their own timeouts.
+    out their own timeouts. An address that is not one never answers.
     """
     for route in _COMMUNITY_HEALTH_ROUTES:
         try:
-            status = requests.get(f"http://{base}{route}", timeout=2).status_code
-        except requests.RequestException:
+            status = requests.get(_container_url(base, route), timeout=2).status_code
+        except (requests.RequestException, ValueError):
             return None, False
         if status not in _HEALTH_ROUTE_ABSENT:
             return route, True
