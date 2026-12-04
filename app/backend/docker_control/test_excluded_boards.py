@@ -20,7 +20,9 @@ class ExcludedBoardTests(SimpleTestCase):
             (mid for mid, impl in model_implmentations.items() if impl.excluded_boards),
             None,
         )
-        self.assertIsNotNone(self.impl_id, "expected a catalog row with excluded_boards")
+        self.assertIsNotNone(
+            self.impl_id, "expected a catalog row with excluded_boards"
+        )
         self.impl = model_implmentations[self.impl_id]
         self.board = self.impl.excluded_boards[0]
 
@@ -43,8 +45,9 @@ class ExcludedBoardTests(SimpleTestCase):
     @patch("api.hf_access._check_repo", return_value=200)
     @patch("shared_config.user_config.get_hf_token", return_value="fake-token")
     def test_deploy_is_refused_on_an_excluded_board(self, _token_mock, _repo_mock):
-        with patch("docker_control.views.detect_board_type", return_value=self.board), patch(
-            "docker_control.models.ModelDeployment.objects.filter"
+        with (
+            patch("docker_control.views.detect_board_type", return_value=self.board),
+            patch("docker_control.models.ModelDeployment.objects.filter"),
         ):
             response = self.client.post(
                 "/docker/deploy/",
@@ -52,4 +55,6 @@ class ExcludedBoardTests(SimpleTestCase):
                 format="json",
             )
         self.assertEqual(response.status_code, 400)
-        self.assertIn(f"not supported on {self.board}", response.data.get("message", ""))
+        self.assertIn(
+            f"not supported on {self.board}", response.data.get("message", "")
+        )
