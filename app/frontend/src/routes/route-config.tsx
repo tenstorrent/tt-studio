@@ -65,7 +65,7 @@ import WorkflowsPage from "../pages/WorkflowsPage";
 import CanvasPage from "../pages/CanvasPage";
 import VideoGenPage from "@/src/vesper/pages/video-generation";
 import FineTuningPage from "@/src/vesper/pages/fine-tuning";
-import TrainingJobDetailPage from "../pages/TrainingJobDetailPage";
+import FineTuningJobPage from "@/src/vesper/pages/fine-tuning-job";
 import AppsPage from "@/src/vesper/pages/apps";
 import WhatsNewPage from "@/src/vesper/pages/whats-new";
 
@@ -222,7 +222,7 @@ export const getRoutes = (): RouteConfig[] => {
     },
     {
       path: "/training/:jobId",
-      element: <TrainingJobDetailPage />,
+      element: <FineTuningJobPage />,
       condition: true,
     },
     {

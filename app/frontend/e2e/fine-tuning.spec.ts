@@ -180,6 +180,26 @@ async function mockTraining(
       return json(route, job, 201);
     }
 
+    const merge = path.match(
+      /^\/jobs\/([^/]+)\/checkpoints\/([^/]+)\/merge\/$/
+    );
+    if (merge && method === "POST") {
+      // a merge is a job of its own, which the page polls until it settles
+      state.jobs = [
+        ...state.jobs,
+        {
+          id: "merge-1",
+          status: "completed",
+          model: "Llama-3.2-1B-Instruct",
+          created_at: Math.floor(Date.now() / 1000),
+        },
+      ];
+      return json(route, { id: "merge-1", status: "queued" }, 201);
+    }
+    if (/^\/merged-checkpoints\/[^/]+\/normalize\/$/.test(path)) {
+      return json(route, {});
+    }
+
     const match = path.match(
       /^\/jobs\/([^/]+)\/(metrics|logs|checkpoints|cancel)?\/?$/
     );
@@ -384,5 +404,167 @@ test.describe("fine-tuning jobs", () => {
     await expect(
       page.getByRole("button", { name: "Remove dataset" })
     ).toBeVisible();
+  });
+});
+
+test.describe("fine-tuning job detail", () => {
+  test("shows the loss curves, logs and checkpoints of a running job", async ({
+    page,
+  }) => {
+    const errors = collectPageErrors(page);
+    await mockBackend(page);
+    await mockTraining(page);
+    await page.goto(`/training/${RUNNING}`);
+    await expectPageInLayout(page);
+
+    // summary
+    await expect(page.getByText(RUNNING.slice(0, 12))).toBeVisible();
+    await expect(page.getByText("Running", { exact: true })).toBeVisible();
+    await expect(page.getByText("Step 42 / 100")).toBeVisible();
+    await expect(page.getByText("Llama-3.2-1B-Instruct").first()).toBeVisible();
+    // staged paths are shown as file names; container-only settings are hidden
+    await expect(page.getByText("train dataset:")).toBeVisible();
+    await expect(page.getByText("lora_task_type")).toHaveCount(0);
+
+    // metrics: the loss chart (two lines) and the learning rate chart
+    const lossChart = page.getByRole("img", {
+      name: "Train and validation loss by step",
+    });
+    await expect(lossChart.locator("path.recharts-line-curve")).toHaveCount(2);
+    await expect(
+      page
+        .getByRole("img", { name: "Learning rate by step" })
+        .locator("path.recharts-line-curve")
+    ).toHaveCount(1);
+    await expect(page.getByText("Train Loss").first()).toBeVisible();
+    await expect(page.getByText("Val Loss").first()).toBeVisible();
+    // hovering reads off the values at a step
+    await lossChart.hover();
+    await expect(page.getByText(/^Step \d+$/)).toBeVisible();
+
+    // logs
+    await page.getByRole("tab", { name: "Logs" }).click();
+    const log = page.getByRole("log", { name: "Fine-tuning job log" });
+    await expect(log).toContainText("Starting fine-tuning job");
+    await expect(log).toContainText("step=10 val_loss=1.0412");
+    await expect(log.getByText("error", { exact: true })).toBeVisible();
+    await expect(
+      page.getByRole("checkbox", { name: "Auto-scroll" })
+    ).toBeChecked();
+
+    // checkpoints
+    await page.getByRole("tab", { name: "Checkpoints (2)" }).click();
+    const rows = page.getByRole("row").filter({ hasText: "MB" });
+    await expect(rows).toHaveCount(2);
+    await expect(rows.first()).toContainText("train_loss: 1.4120");
+    await expect(rows.first()).toContainText("412 MB");
+    await expect(
+      rows.first().getByRole("button", { name: "Promote for inference" })
+    ).toBeVisible();
+    await expect(
+      rows.first().getByRole("link", { name: "Download" })
+    ).toHaveAttribute(
+      "href",
+      `/training-api/jobs/${RUNNING}/checkpoints/step-10/`
+    );
+
+    expect(errors).toEqual([]);
+  });
+
+  test("cancels a running job", async ({ page }) => {
+    await mockBackend(page);
+    const training = await mockTraining(page);
+    await page.goto(`/training/${RUNNING}`);
+
+    await page.getByRole("button", { name: "Cancel Job" }).click();
+
+    await expect(toast(page, "it may take a few minutes")).toBeVisible();
+    // the page says so while the container winds the job down
+    await expect(
+      page.getByText("it won't stop until compilation finishes", {
+        exact: false,
+      })
+    ).toBeVisible();
+    await expect(page.getByText("Cancelling", { exact: true })).toBeVisible();
+    expect(training.calls).toContain(`POST /jobs/${RUNNING}/cancel/`);
+  });
+
+  test("deletes a finished job once confirmed, and returns to the list", async ({
+    page,
+  }) => {
+    await mockBackend(page);
+    const training = await mockTraining(page);
+    await page.goto(`/training/${COMPLETED}`);
+
+    // the status in the summary heading (the facts below hold a "Completed" time)
+    await expect(
+      page.getByText("Completed", { exact: true }).first()
+    ).toBeVisible();
+    // finished jobs can't be cancelled
+    await expect(page.getByRole("button", { name: "Cancel Job" })).toHaveCount(
+      0
+    );
+    await expect(page.getByText("No metrics data yet")).toBeVisible();
+
+    await page.getByRole("button", { name: "Delete Job" }).click();
+    const dialog = page.getByRole("dialog", {
+      name: "Delete fine-tuning job?",
+    });
+    await expect(dialog).toContainText("permanently deletes the job");
+    await dialog.getByRole("button", { name: "Delete" }).click();
+
+    await expect(page).toHaveURL(/\/training$/);
+    expect(training.calls).toContain(`DELETE /jobs/${COMPLETED}/`);
+    await expect(jobRow(page, FAILED)).toBeVisible();
+    await expect(jobRow(page, COMPLETED)).toHaveCount(0);
+  });
+
+  test("shows why a job failed", async ({ page }) => {
+    await mockBackend(page);
+    await mockTraining(page);
+    await page.goto(`/training/${FAILED}`);
+
+    await expect(page.getByText("Failed", { exact: true })).toBeVisible();
+    await expect(page.getByText("out of device memory")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Delete Job" })
+    ).toBeVisible();
+  });
+
+  test("promotes a checkpoint for inference", async ({ page }) => {
+    await mockBackend(page);
+    const training = await mockTraining(page);
+    await page.goto(`/training/${RUNNING}`);
+
+    await page.getByRole("tab", { name: "Checkpoints (2)" }).click();
+    const first = page
+      .getByRole("row")
+      .filter({ hasText: "train_loss: 1.4120" });
+    await first.getByRole("button", { name: "Promote for inference" }).click();
+
+    await expect(first.getByText("Merging…")).toBeVisible();
+    // the merge job is polled until it settles
+    await expect(first.getByText("Promoted", { exact: true })).toBeVisible({
+      timeout: 20_000,
+    });
+    await expect(
+      first.getByRole("button", { name: "Re-promote" })
+    ).toBeVisible();
+    expect(training.calls).toContain(
+      `POST /jobs/${RUNNING}/checkpoints/step-10/merge/`
+    );
+    expect(training.calls).toContain(
+      "POST /merged-checkpoints/merge-1/normalize/"
+    );
+  });
+
+  test("says when the job can't be found", async ({ page }) => {
+    await mockBackend(page);
+    await mockTraining(page);
+    await page.goto("/training/does-not-exist");
+
+    await expect(page.getByText("Job not found")).toBeVisible();
+    await page.getByRole("button", { name: "Back to Jobs" }).click();
+    await expect(page).toHaveURL(/\/training$/);
   });
 });

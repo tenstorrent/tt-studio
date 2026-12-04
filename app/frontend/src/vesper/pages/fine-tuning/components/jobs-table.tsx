@@ -109,7 +109,7 @@ export function JobsTable({
               </tr>
             ))}
           {!loading && jobs.length === 0 && (
-            <tr>
+            <tr className="[&>td]:bg-transparent!">
               <td colSpan={COLUMNS.length + 1} className="h-56 text-center">
                 <div className="flex flex-col items-center gap-vesper-3">
                   <EmptyPill>No fine-tuning jobs yet</EmptyPill>
