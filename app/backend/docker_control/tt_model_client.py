@@ -206,6 +206,19 @@ def stop_community_deployment(
         return {"status": "error", "message": f"Bad response stopping {repo_id}"}
 
 
+def stop_host_server(server: Dict[str, Any]) -> Optional[str]:
+    """Stop a v6 bundle's host server, which no deployment record leads to.
+
+    A record's launcher reads the bundle off the record; this one reads it off the
+    server. None once it has stopped (tt-model-manager's stop waits for the host to
+    exit, and fails if it does not), otherwise why not.
+    """
+    result = stop_community_deployment(server["repo_id"])
+    if result.get("status") == "success":
+        return None
+    return result.get("message") or f"Could not stop {server['repo_id']}"
+
+
 def cancel_community_deployment(
     job_id: str, timeout_seconds: int = _CANCEL_TIMEOUT_SECONDS
 ) -> Dict[str, Any]:
