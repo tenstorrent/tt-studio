@@ -79,8 +79,9 @@ comma-separated list (e.g. `--device-id 0,1`).
 | Option | Description |
 | --- | --- |
 | `--purge-all` | Stop and wipe **everything** including the persistent volume, TT Studio's HuggingFace-cached model weights, and `.env`. (Deprecated alias: `--cleanup-all`.) |
-| `--purge-model MODEL` | Uninstall **one model** (or several — repeat the flag or comma-separate names): its weights, Docker volume, env file, and running container; the Docker image too when no other installed model shares it. Run it bare to pick from an interactive list of installed models. See the [purge-model guide](purge-model-guide.md). |
+| `--purge-model MODEL` | Uninstall **one model** (or several — repeat the flag or comma-separate names): its weights, Docker volume, env file, and running container; the Docker image too when no other installed model shares it. Community bundles work too, by repo id (`author/bundle`); a running host engine is stopped first. Run it bare to pick from an interactive list of installed models. See the [purge-model guide](purge-model-guide.md). |
 | `--yes`, `-y` | Skip the `--purge-all` / `--purge-model` confirmation prompt (for non-interactive/scripted runs). |
+| `--all-installs` | With `--purge-all` / `--uninstall`: acknowledge that removing Docker volumes (`volume_id_*`, `tt_studio_*_data`), images and model containers also affects **other TT-Studio installs on this machine** (those objects carry no per-install label, so they can't be scoped). Without it, `--yes` alone still asks for confirmation whenever such objects exist, and refuses when there is no terminal to ask on. |
 | `--uninstall` | Full uninstall: run the `--purge-all` teardown **and** remove the `tt-studio` shell shortcut from your shell config. Declining the confirmation leaves both untouched. |
 
 ### Advanced
@@ -576,9 +577,22 @@ python run.py --switch v2.9.0-rc1   # a release tag / RC
 ```
 Fetches origin and checks out the given branch (fast-forwarded to origin) or tag
 (detached HEAD), then exits — re-run `python run.py` (or `tt-studio`) to start on
-that version. It refuses to run if your checkout has uncommitted changes, and if
-TT-Studio is currently running you should `--stop` and start again so the stack
-matches the new code.
+that version. It refuses to run if your checkout has uncommitted changes (and
+lists the files), and if TT-Studio is currently running you should `--stop` and
+start again so the stack matches the new code.
+
+One file is exempt: `app/backend/shared_config/models_from_inference_server.json`
+is rewritten by the launcher's catalog sync on every start, so it is usually
+"modified" and release candidates change it too, which blocks `git switch`. When
+it is the only modified file and holds nothing but regenerated content,
+`--switch` saves your copy to `logs/catalog-backups/`, restores the committed
+catalog and carries on (the next start regenerates it). A staged change, a file
+that isn't a catalog, or hand-curated entries are treated as your own work and
+block the switch like any other edit.
+
+Upgrading from v2.13.0, whose `--switch` predates this: run
+`git checkout -- app/backend/shared_config/models_from_inference_server.json`
+once (or `git stash`) before `git switch` / `--switch`.
 
 ### Uninstalling
 ```bash

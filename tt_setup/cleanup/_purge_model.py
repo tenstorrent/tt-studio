@@ -3,7 +3,8 @@
 
 """--purge-model orchestration: uninstall everything belonging to one or more
 named models (weights dirs, docker volume, env file, containers, and the image
-when no kept model shares it), or pick interactively when run bare."""
+when no kept model shares it), or pick interactively when run bare. Community
+bundles (named by their Hugging Face repo id) are models too: see _community."""
 
 import difflib
 import json
@@ -16,6 +17,7 @@ from tt_setup.constants import _CLEANUP_VOLUME_PREFIX, _PURGE_MODEL_PICKER
 from tt_setup.console import ask, console, notice_panel, step
 from tt_setup.docker import check_docker_access
 from tt_setup.env_config import get_env_var
+from tt_setup.cleanup import _community
 from tt_setup.cleanup._confirm import _confirm_purge
 from tt_setup.cleanup._resource_ops import (
     _containers_using_volume,
@@ -31,6 +33,7 @@ from tt_setup.cleanup._resource_ops import (
     _remove_image_ref,
     _remove_path,
     _running_container_names,
+    _stop_bare_metal_servers,
     _write_file_with_docker,
 )
 
@@ -122,11 +125,14 @@ def _dir_matches_model(name, model_name):
     return False
 
 
-def _resolve_model_names(requested, known_names):
+def _resolve_model_names(requested, known_names, fallback_names=()):
     """Map user-supplied names onto catalog/orphan names.
 
     Accepts comma-separated tokens; matches exact → case-insensitive → unique
-    substring. Returns (resolved, errors): resolved is ordered, de-duplicated
+    substring. A token matching nothing in `known_names` gets the same chance
+    against `fallback_names` (community bundles that are listed but not
+    installed), kept apart so they can't make a catalog-model substring
+    ambiguous. Returns (resolved, errors): resolved is ordered, de-duplicated
     (requested, matched) pairs; errors is (requested, suggestions) pairs."""
     resolved, errors, seen = [], [], set()
     for token in requested:
@@ -134,8 +140,11 @@ def _resolve_model_names(requested, known_names):
             if not name or name == _PURGE_MODEL_PICKER:
                 continue
             match = _match_model_name(name, known_names)
+            if match is None and fallback_names:
+                match = _match_model_name(name, fallback_names)
             if match is None:
-                errors.append((name, _suggestions_for(name, known_names)))
+                errors.append((name, _suggestions_for(
+                    name, list(known_names) + list(fallback_names))))
             elif match not in seen:
                 seen.add(match)
                 resolved.append((name, match))
@@ -328,6 +337,15 @@ def _mark_deployments_stopped(deployments_path, model_names):
         return False
 
 
+def _discover_community(catalog, deployments_path, live_containers, hf_home):
+    """Installed community bundles as purge entries (see _community)."""
+    return _community.installed_community_bundles(
+        hf_home, _hf_cache_dirs_for_repo, live_containers,
+        lambda repo: _deployments_for_model(deployments_path, repo),
+        [m.get("hf_model_id") for m in catalog],
+    )
+
+
 # --- user-facing flow ---------------------------------------------------------
 
 def _inventory_table():
@@ -346,6 +364,9 @@ def _model_storage_locations(m):
     where += [_display_path(d) for d in m.get("hf_cache_dirs", ())
               if ".locks" not in d.split(os.sep)]
     where += [f"docker volume {v}" for v in m.get("volumes", ())]
+    install = (m.get("community") or {}).get("install_dir")
+    if install:
+        where.append(_display_path(install))
     return where
 
 
@@ -359,9 +380,13 @@ def _pick_models_interactively(installed, volume_sizes=None):
         size = sum(_path_size(d)
                    for d in m["weight_dirs"] + m.get("hf_cache_dirs", []))
         size += sum(volume_sizes.get(v, 0) for v in m.get("volumes", ()))
+        if m.get("community"):
+            size += _community.community_install_size(m)
         tags = []
         if m["running"]:
             tags.append("[accent]deployed[/accent]")
+        if m.get("community"):
+            tags.append("community bundle")
         if m["orphan"]:
             tags.append("leftover files (not in catalog)")
         tags += _model_storage_locations(m)
@@ -408,6 +433,8 @@ def purge_models(args):
 
     installed = _installed_models(persistent_volume, catalog, deployments_path,
                                   docker_volumes, live_containers, _hf_home())
+    community = _discover_community(catalog, deployments_path, live_containers, _hf_home())
+    installed = installed + community
     # Fetched before the picker so its size column can include docker volumes
     # (the daemon computes those; _path_size can't see inside a volume).
     volume_sizes, image_sizes = (
@@ -434,10 +461,14 @@ def purge_models(args):
         if selected is None:
             return 0
     else:
+        installed_names_now = {i["name"] for i in installed}
         known = [m["name"] for m in installed] + \
-            [m["model_name"] for m in catalog
-             if m["model_name"] not in {i["name"] for i in installed}]
-        resolved, errors = _resolve_model_names(requested, known)
+            [m["model_name"] for m in catalog if m["model_name"] not in installed_names_now]
+        # Community bundles in the catalog but not installed: a request for one
+        # is "nothing installed", not an unknown model.
+        listed = [r for r in _community.community_catalog_repos()
+                  if r not in installed_names_now]
+        resolved, errors = _resolve_model_names(requested, known, listed)
         if errors:
             lines = []
             for name, suggestions in errors:
@@ -471,7 +502,9 @@ def purge_models(args):
     purge_names = [m["name"] for m in selected]
     installed_names = [m["name"] for m in installed]
     removable_images, shared_images = _partition_images(
-        catalog, purge_names, installed_names)
+        catalog + [{"model_name": m["name"], "docker_image": m["image"]}
+                   for m in community if m["image"]],
+        purge_names, installed_names)
     # The catalog's docker_image may never have been pulled (or was already
     # removed) — only images actually on disk belong in the inventory, or the
     # run would promise bytes and then "remove" 0 images.
@@ -533,10 +566,25 @@ def purge_models(args):
                           + (f" · {where}" if where else ""))
             rows += 1
         for r in m["running"]:
-            table.add_row("🐳", r.get("container_name") or r.get("container_id", "?"),
-                          "", "running — will be stopped")
+            table.add_row("🖥️ " if r.get("host") else "🐳",
+                          r.get("container_name") or r.get("container_id", "?"),
+                          "", "running on the host — will be stopped" if r.get("host")
+                          else "running — will be stopped")
             rows += 1
-        if not docker_usable:
+        community_info = m.get("community")
+        if community_info:
+            install = community_info["install_dir"]
+            if install:
+                size = path_sizes[install] = _community.community_install_size(m)
+                total_bytes += size
+                table.add_row("📁", _display_path(install),
+                              _format_bytes(size) if size > 0 else "—",
+                              "bundle install (tt-model rm)")
+            else:
+                table.add_row("🧩", "tt-model install", "",
+                              "containers, pulled manifest and host caches (tt-model rm)")
+            rows += 1
+        elif not docker_usable:
             # Volumes can't even be listed without the daemon, so m["volumes"]
             # being empty means "unknown", not "none".
             table.add_row("🐳", "docker volumes", "",
@@ -577,41 +625,73 @@ def purge_models(args):
     volumes_in_use = []
     failed_paths = []
     failed_bytes = 0
+    still_running = []  # community bundles whose server would not stop
     for m in selected:
         name = m["name"]
         containers = list(dict.fromkeys(
             (r.get("container_name") or r.get("container_id"))
             for r in m["running"]))
-        with step(f"Stopping {name} container", spinner=docker_spinner) as s:
-            if not containers:
-                s.skip("not deployed")
-            elif not docker_usable:
-                s.skip("Docker not running")
-            else:
-                removed = _remove_docker_containers(containers, has_docker_access)
-                s.detail(f"{removed} container(s)")
-
-        with step(f"Removing {name} model volume", spinner=docker_spinner) as s:
-            if not docker_usable:
-                # Without the daemon we could not even list volumes — say so
-                # instead of claiming there were none.
-                s.skip("not checked — Docker is not running")
-            elif not m["volumes"]:
-                s.skip("none found")
-            else:
-                removed, in_use = _remove_docker_volumes(m["volumes"], has_docker_access)
-                if in_use:
-                    volumes_in_use.extend(in_use)
-                    s.fail()
-                    s.detail("in use by a container that could not be removed")
+        is_community = bool(m.get("community"))
+        if is_community:
+            # Through the owner of the bundle's state, so a running engine closes
+            # its mesh (and the chips are reset) as a normal stop would.
+            with step(f"Stopping {name}", spinner=False) as s:
+                info = m["community"]
+                if not m["running"]:
+                    s.skip("not running")
                 else:
-                    s.detail(f"{len(removed)} volume(s)")
+                    stopped = wanted = 0
+                    if info["servers"]:
+                        wanted += len(info["servers"])
+                        stopped += _stop_bare_metal_servers(repo_id=name)
+                    if info["standalone_pid"]:
+                        wanted += 1
+                        stopped += 1 if _community.stop_via_runner(name) else 0
+                    if info["containers"]:
+                        wanted += len(info["containers"])
+                        if _community.stop_via_runner(name):
+                            stopped += len(info["containers"])
+                        else:
+                            stopped += _remove_docker_containers(
+                                info["containers"], has_docker_access)
+                    s.detail(f"{stopped} stopped")
+                    if stopped < wanted:
+                        # Never delete weights or the install under a live engine.
+                        still_running.append(name)
+                        s.fail()
+        else:
+            with step(f"Stopping {name} container", spinner=docker_spinner) as s:
+                if not containers:
+                    s.skip("not deployed")
+                elif not docker_usable:
+                    s.skip("Docker not running")
+                else:
+                    removed = _remove_docker_containers(containers, has_docker_access)
+                    s.detail(f"{removed} container(s)")
+
+            with step(f"Removing {name} model volume", spinner=docker_spinner) as s:
+                if not docker_usable:
+                    # Without the daemon we could not even list volumes — say so
+                    # instead of claiming there were none.
+                    s.skip("not checked — Docker is not running")
+                elif not m["volumes"]:
+                    s.skip("none found")
+                else:
+                    removed, in_use = _remove_docker_volumes(m["volumes"], has_docker_access)
+                    if in_use:
+                        volumes_in_use.extend(in_use)
+                        s.fail()
+                        s.detail("in use by a container that could not be removed")
+                    else:
+                        s.detail(f"{len(removed)} volume(s)")
 
         with step(f"Removing {name} weights", spinner=False) as s:
             targets = list(m["weight_dirs"])
             if not hf_kept.get(name):
                 targets += m.get("hf_cache_dirs", [])
-            if not targets:
+            if name in still_running:
+                s.skip("still running")
+            elif not targets:
                 s.skip("none found")
             else:
                 failed = [d for d in targets
@@ -624,24 +704,44 @@ def purge_models(args):
                     s.fail()
                 s.detail(f"{len(targets) - len(failed)}/{len(targets)} path(s)")
 
-        with step(f"Removing {name} env file", spinner=False) as s:
-            if not m["env_file"]:
-                s.skip("none found")
-            elif not _remove_path(m["env_file"], no_sudo=no_sudo):
-                failed_paths.append(m["env_file"])
-                failed_bytes += path_sizes.get(m["env_file"], 0)
+        if not is_community:
+            with step(f"Removing {name} env file", spinner=False) as s:
+                if not m["env_file"]:
+                    s.skip("none found")
+                elif not _remove_path(m["env_file"], no_sudo=no_sudo):
+                    failed_paths.append(m["env_file"])
+                    failed_bytes += path_sizes.get(m["env_file"], 0)
+                    s.fail()
+
+    # A community bundle's own state (containers, pulled manifest, host caches,
+    # install folder, index entry) goes through tt-model rm, which owns its layout.
+    # Before the image step: it removes the bundle's image too when no other
+    # pulled package uses it, and the step below then only finds what is left.
+    install_failures = []
+    for m in selected:
+        if not m.get("community") or m["name"] in still_running:
+            continue
+        with step(f"Removing {m['name']} install", spinner=False) as s:
+            ok, detail = _community.remove_install(m["name"], _hf_home())
+            if not ok:
+                install_failures.append((m["name"], detail))
                 s.fail()
+                s.detail(detail)
 
     with step("Removing unreferenced images", spinner=docker_spinner) as s:
         if not docker_usable:
             s.skip("not checked — Docker is not running")
-        elif not removable_images:
-            s.skip("all images shared" if shared_images else "none found")
         else:
-            missed = [i for i in removable_images
-                      if not _remove_image_ref(i, has_docker_access)]
-            failed_bytes += sum(image_sizes.get(i, 0) for i in missed)
-            s.detail(f"{len(removable_images) - len(missed)} image(s)")
+            # Re-checked: tt-model rm above may already have removed a bundle's image.
+            removable_images = [i for i in removable_images
+                                if _image_present(i, has_docker_access)]
+            if not removable_images:
+                s.skip("all images shared" if shared_images else "none found")
+            else:
+                missed = [i for i in removable_images
+                          if not _remove_image_ref(i, has_docker_access)]
+                failed_bytes += sum(image_sizes.get(i, 0) for i in missed)
+                s.detail(f"{len(removable_images) - len(missed)} image(s)")
 
     records_failed = False
     with step("Updating deployment records", spinner=False) as s:
@@ -658,7 +758,8 @@ def purge_models(args):
     # undeletable weights dir stays on disk.
     reclaimed_bytes = total_bytes - failed_bytes - \
         sum(volume_sizes.get(v, 0) for v in volumes_in_use)
-    problems = bool(failed_paths or volumes_in_use or records_failed)
+    problems = bool(failed_paths or volumes_in_use or records_failed or install_failures
+                    or still_running)
     if problems:
         console.print("\n[bold warning]⚠  Cleanup finished with issues[/bold warning]")
     else:
@@ -688,6 +789,12 @@ def purge_models(args):
                       f"{_display_path(path)} — likely needs "
                       f"elevated permissions; remove it manually with "
                       f"[accent]sudo rm -rf[/accent].[/warning]")
+    for repo in still_running:
+        console.print(f"   [warning]⚠  {repo} is still running, so nothing of it was removed — "
+                      f"stop it ([accent]{LAUNCH_CMD} --stop-model {repo}[/accent]) and re-run.[/warning]")
+    for repo, detail in install_failures:
+        console.print(f"   [warning]⚠  Could not remove {repo}'s install: {detail}. "
+                      f"Retry with [accent]tt-model rm {repo}[/accent].[/warning]")
     if records_failed:
         console.print(f"   [warning]⚠  Could not update {deployments_path} — "
                       f"the backend may still list the purged model(s) as "
