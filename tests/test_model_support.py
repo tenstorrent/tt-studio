@@ -222,6 +222,13 @@ class TestRefreshCommunityCatalog(unittest.TestCase):
         self.assertEqual(len(cached["bundles"]), 15)
         self.assertEqual(M.LIST_SOURCE.get(self.cache), "live")
 
+    def test_small_baseline_minimum_rounds_up(self):
+        self._seed_cache(6)
+        # 1 of 6 is 16.7%, below the 20% floor (min expected rounds up to 2)
+        self._write_source({"schema_version": 1, "bundles": [{"repo": "m/0"}]})
+        self.assertFalse(M.refresh_community_catalog())
+        self.assertEqual(len(self._read_cache()["bundles"]), 6)
+
     def test_empty_cache_is_invalid_for_load(self):
         with open(self.cache, "w") as f:
             json.dump({"schema_version": 1, "bundles": []}, f)

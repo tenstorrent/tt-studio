@@ -8,6 +8,7 @@ community_catalog.json lists the community bundles verified to deploy.
 """
 
 import json
+import math
 import os
 import subprocess
 import time
@@ -190,7 +191,7 @@ def refresh_community_catalog(timeout=10):
         doc = json.loads(body)
         new_count = len(doc.get("bundles", []))
         baseline_count = _current_community_bundle_count()
-        min_expected = max(1, int(baseline_count * MIN_COMMUNITY_CATALOG_RATIO))
+        min_expected = max(1, math.ceil(round(baseline_count * MIN_COMMUNITY_CATALOG_RATIO, 6)))
 
         if baseline_count > 0 and new_count < min_expected:
             console.print(
