@@ -19,10 +19,20 @@ export function isP300x2Board(boardType?: string | null): boolean {
   return boardType === "P300x2";
 }
 
+export function isN150X4Board(boardType?: string | null): boolean {
+  return !!boardType && boardType.toUpperCase() === "N150X4";
+}
+
 export function isLlama31_8BModel(modelNameOrId?: string | null): boolean {
   if (!modelNameOrId) return false;
   const token = normalizeToken(modelNameOrId);
   return token.includes("llama-3.1-8b") || token.includes("llama3.18b");
+}
+
+export function isQwen25_7BModel(modelNameOrId?: string | null): boolean {
+  if (!modelNameOrId) return false;
+  const token = normalizeToken(modelNameOrId);
+  return token.includes("qwen2.5-7b") || token.includes("qwen2.57b");
 }
 
 export function isQwen3_8BModel(modelNameOrId?: string | null): boolean {

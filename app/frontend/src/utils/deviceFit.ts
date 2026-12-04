@@ -13,7 +13,9 @@ import {
   isBgeM3Model,
   isFluxModel,
   isLlama31_8BModel,
+  isN150X4Board,
   isP300x2Board,
+  isQwen25_7BModel,
   isQwen3Embedding06BModel,
   isQwen3Embedding4BModel,
 } from "./p300x2Placement";
@@ -49,6 +51,10 @@ function isMultiChipBlackholeBoard(boardType?: string): boolean {
   return !!boardType && MULTI_CHIP_BLACKHOLE_BOARDS.has(boardType.toUpperCase());
 }
 
+function isMultiChipMeshBoard(boardType?: string): boolean {
+  return isMultiChipBlackholeBoard(boardType) || isWholeBoardDefaultBoard(boardType);
+}
+
 // True when a model needs more than one chip. Whether that means a card group or the
 // whole board is getModelPlacement's call.
 export function isMultiChipModel(chipsRequired?: number): boolean {
@@ -57,7 +63,7 @@ export function isMultiChipModel(chipsRequired?: number): boolean {
 
 // Slot ids a full-board model occupies on a board with `totalSlots` slots.
 export function fullBoardSlots(totalSlots: number): number[] {
-  const count = Math.min(4, Math.max(totalSlots, 1));
+  const count = Math.max(totalSlots, 1);
   return Array.from({ length: count }, (_, i) => i);
 }
 
@@ -135,13 +141,18 @@ export interface ModelPlacement {
 }
 
 // Placement implied by a mesh size alone: one chip, one card group, or the board.
-// 4 remains the catalog's "whole board" value (see infer_chips_required), so a group
-// is only ever produced for a mesh genuinely smaller than the board.
-function meshPlacement(chipsRequired: number, totalSlots: number): ModelPlacement {
+// 4 remains the catalog's "whole board" sentinel (see infer_chips_required), while
+// profiled models pass exactMeshCount=true so a 4-chip profile on an 8-slot board
+// occupies one 4-chip group rather than all 8 slots.
+function meshPlacement(
+  chipsRequired: number,
+  totalSlots: number,
+  exactMeshCount = false
+): ModelPlacement {
   if (chipsRequired <= 1) {
     return { allowsSingle: true, allowsFullBoard: false, cardGroups: [] };
   }
-  if (chipsRequired >= 4 || chipsRequired >= totalSlots) {
+  if (chipsRequired >= totalSlots || (!exactMeshCount && chipsRequired >= 4)) {
     return { allowsSingle: false, allowsFullBoard: true, cardGroups: [] };
   }
   return {
@@ -168,6 +179,9 @@ export interface PlacementModel {
   // follows getModelPlacement's per-model rules.
   profiles?: ServeProfile[];
   profile?: string; // the profile deployed by default
+  // Authoritative flag from /docker-api/get_containers/: true when the model has
+  // no single-chip spec on current_board and deploys across the full board mesh.
+  deploys_whole_board?: boolean;
 }
 
 function hasProfiles(model: PlacementModel): model is PlacementModel & { profiles: ServeProfile[] } {
@@ -234,7 +248,13 @@ export function placementFor(
   const chips = model.chips_required ?? 1;
   return hasProfiles(model)
     ? profilePlacement(model.profiles, chips, totalSlots)
-    : getModelPlacement(model.name, chips, boardType, model.model_type);
+    : getModelPlacement(
+        model.name,
+        chips,
+        boardType,
+        model.model_type,
+        model.deploys_whole_board
+      );
 }
 
 // Devices an automatic deploy of a model uses given current occupancy, or null when
@@ -250,7 +270,12 @@ export function autoPlacementFor(
   if (!hasProfiles(model)) return autoPlacement(placement, chips, slots, totalSlots);
   const sizes = profileTiers(model.profiles, totalSlots, model.profile);
   for (const n of sizes.length > 0 ? sizes : [chips]) {
-    const place = autoPlacement(meshPlacement(n, totalSlots), n, slots, totalSlots);
+    const place = autoPlacement(
+      meshPlacement(n, totalSlots, true),
+      n,
+      slots,
+      totalSlots
+    );
     if (place) return place;
   }
   return null;
@@ -284,7 +309,8 @@ export function getModelPlacement(
   modelName: string,
   chipsRequired: number,
   boardType?: string,
-  modelType?: string
+  modelType?: string,
+  deploysWholeBoard?: boolean
 ): ModelPlacement {
   // Training on P300x2 runs on a single 2-chip card (auto default) or the full
   // board; elsewhere the full board. Routed by model_type, not name, since it
@@ -323,9 +349,15 @@ export function getModelPlacement(
   if (isMultiChipModel(chipsRequired)) {
     return { allowsSingle: false, allowsFullBoard: true, cardGroups: [] };
   }
-  // FLUX has no single-card spec on multi-chip Blackhole boards, so the backend
-  // deploys it across the whole board even though chips_required is 1.
-  if (isFluxModel(modelName) && isMultiChipBlackholeBoard(boardType)) {
+  // Models with no constituent single-chip spec on this multi-chip board (e.g. FLUX
+  // on Blackhole/Wormhole meshes, or Qwen2.5-7B on N150X4) always deploy across the
+  // whole board even though chips_required is 1.
+  if (
+    isMultiChipMeshBoard(boardType) &&
+    (deploysWholeBoard === true ||
+      isFluxModel(modelName) ||
+      (isN150X4Board(boardType) && isQwen25_7BModel(modelName)))
+  ) {
     return { allowsSingle: false, allowsFullBoard: true, cardGroups: [], defaultsFullBoard: true };
   }
   // Single-device models on Wormhole mesh boards deploy board-wide by default;

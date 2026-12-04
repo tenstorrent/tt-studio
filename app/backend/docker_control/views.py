@@ -61,6 +61,7 @@ from .docker_control_client import (
 )
 from docker_control.chip_allocator import (
     INFRA_CONTAINER_PREFIXES,
+    _WHOLE_BOARD_MESH_DEVICES,
     _detect_device_ids_from_mounts,
 )
 from .image_pull import start_prepull_and_deploy, get_pull_job, clamp_progress_pct, request_pull_cancel
@@ -197,6 +198,7 @@ def _has_chip_tier_overrides(model_name: str) -> bool:
 def _lookup_deployment_device_ids(container_id):
     """Return the list of device slot ids associated with a deployment, or []."""
     try:
+        from docker_control.chip_allocator import ChipSlotAllocator
         from docker_control.models import ModelDeployment
         deployment = ModelDeployment.objects.filter(container_id=container_id).first()
         if not deployment:
@@ -208,6 +210,12 @@ def _lookup_deployment_device_ids(container_id):
                 normalized.append(int(d))
             except (TypeError, ValueError):
                 continue
+        raw_device = getattr(deployment, "device", None)
+        device_name = raw_device.strip().lower() if isinstance(raw_device, str) else ""
+        if device_name in _WHOLE_BOARD_MESH_DEVICES:
+            board_slots = ChipSlotAllocator().total_slots
+            if board_slots > 1:
+                return list(range(board_slots))
         if normalized:
             return normalized
         single = getattr(deployment, "device_id", None)
@@ -402,6 +410,11 @@ class ContainersView(APIView):
                 "current_board": current_board,
                 "status": impl.status,
                 "chips_required": chips_required,
+                "deploys_whole_board": bool(
+                    current_board != "unknown"
+                    and impl.model_type != ModelTypes.TRAINING
+                    and deploys_whole_board(impl, current_board)
+                ),
                 # Lets the UI pre-flight the HF gate before attempting a deploy.
                 "hf_model_id": impl.hf_model_id,
                 "source": launchers.INFERENCE_SERVER,
@@ -813,16 +826,17 @@ class DeployView(APIView):
             impl = model_implmentations[impl_id]
             chips_required = infer_chips_required(impl.device_configurations)
             board_type = detect_board_type()
-            # Media models (e.g. FLUX) can be inferred as single-chip yet deploy across
-            # a whole multi-chip board because they have no single-chip spec for the
-            # board's constituent chip. The inference server then claims the full mesh,
-            # so we must reserve and record every slot — not just slot 0.
+            # Catalog models (e.g. FLUX on Blackhole/Wormhole meshes, or Qwen2.5-7B on
+            # N150X4) can be inferred as single-chip yet deploy across a whole
+            # multi-chip board because they have no single-chip spec for the board's
+            # constituent chip. The inference server then claims the full mesh, so we
+            # must reserve and record every slot — even when device_id=0 was sent.
             mesh_whole_board = (
-                impl.model_type != ModelTypes.CHAT
+                impl.model_type != ModelTypes.TRAINING
                 and chips_required == 1
-                and not requested_device_ids
                 and deploys_whole_board(impl, board_type)
             )
+            mandatory_whole_board = chips_required >= 4 or mesh_whole_board
             should_force_full_board_llama = (
                 impl.model_type == ModelTypes.CHAT
                 and force_full_board_requested
@@ -889,28 +903,34 @@ class DeployView(APIView):
             # Allocate a chip slot for all model types so device_id is always set correctly.
             try:
                 allocator = ChipSlotAllocator()
+                if mandatory_whole_board and requested_device_ids:
+                    full_slots = list(range(allocator.total_slots))
+                    valid_whole_board_requests = {
+                        (0,),
+                        tuple(full_slots),
+                        tuple(range(min(4, allocator.total_slots))),
+                    }
+                    if tuple(requested_device_ids) not in valid_whole_board_requests:
+                        raise AllocationError(
+                            f"{impl.model_name} requires all {allocator.total_slots} chip slots "
+                            f"and cannot be pinned to device_id={','.join(map(str, requested_device_ids))}."
+                        )
+
+                whole_board_deploy = whole_board_deploy or mandatory_whole_board
                 # Card-pair training on P300x2 (device_id "0,1"/"2,3") and full-board
                 # training (force_full_board) are both driven by the frontend, exactly
                 # like the flexible Llama path — no server-side slot normalization needed.
                 if whole_board_deploy:
                     # Whole-board deploy (forced QB2 Llama, training, embedding models,
-                    # a single-chip model on a Wormhole mesh board, or a media model
-                    # like FLUX with no single-chip spec) takes over the entire board —
-                    # reserve all slots.
-                    full_board_validation = allocator._validate_manual_allocation(
-                        0, allocator.total_slots, impl.model_name
+                    # a single-chip model on a Wormhole mesh board, or a mesh-only
+                    # whole-board model like FLUX/70B) takes over the entire board —
+                    # reserve all slots via multi-chip allocation so conflicts carry details.
+                    device_id = allocator.allocate_chip_slot(
+                        impl.model_name,
+                        manual_override=0 if manual_device_id == 0 else None,
+                        chips_required=allocator.total_slots,
                     )
-                    if not full_board_validation["valid"]:
-                        return Response(
-                            {
-                                "status": "error",
-                                "error_type": "multi_chip_conflict",
-                                "message": full_board_validation["message"],
-                            },
-                            status=status.HTTP_409_CONFLICT,
-                        )
-                    device_id = 0
-                    device_ids = list(range(min(4, allocator.total_slots)))
+                    device_ids = list(range(allocator.total_slots))
                 else:
                     device_id = allocator.allocate_chip_slot(
                         impl.model_name,
@@ -998,9 +1018,10 @@ class DeployView(APIView):
                     device = "p300x2"
                     inference_device_id = None
                 else:
-                    if chips_required > 1 or use_whole_board_deploy:
-                        # Genuinely multi-chip model, or a single-chip model deploying
-                        # across a whole Wormhole mesh board — use the board-level device.
+                    if chips_required > 1 or use_whole_board_deploy or mesh_whole_board:
+                        # Genuinely multi-chip model, a single-chip model deploying across
+                        # a whole Wormhole mesh board, or a chat model with no constituent
+                        # single-chip spec on this board — use the board-level device.
                         device = map_board_type_to_device_name(board_type)
                     else:
                         # User pinned a slot, or a per-chip-default board (e.g. P300x2) —

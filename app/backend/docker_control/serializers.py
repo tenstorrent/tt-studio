@@ -25,9 +25,9 @@ class DeploymentSerializer(serializers.Serializer):
         parts = str(value).split(",")
         for part in parts:
             part = part.strip()
-            if not part.isdigit() or not (0 <= int(part) <= 3):
+            if not part.isdigit() or not (0 <= int(part) <= 31):
                 raise serializers.ValidationError(
-                    f"Each device_id value must be an integer between 0 and 3, got '{part}'."
+                    f"Each device_id value must be an integer between 0 and 31, got '{part}'."
                 )
         return ",".join(p.strip() for p in parts)
 
