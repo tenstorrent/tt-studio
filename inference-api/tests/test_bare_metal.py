@@ -193,3 +193,126 @@ def test_a_taken_port_fails_before_the_engine_starts(tmp_path):
     assert host.returncode != 0
     assert not marker.exists()
     assert list(tmp_path.glob("*.json")) == []
+
+
+# An engine that proves it ran by writing a marker, then serves until killed.
+_MARKING_ENGINE = (
+    "import pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text('ran'); time.sleep(300)"
+)
+
+
+def _launcher_host(tmp_path, marker, *extra, server_id="abc123", job_id="job1"):
+    """A host started as the runner starts it: in its own session, holding the
+    launcher's end of a pipe, and told to start the engine only once committed."""
+    return subprocess.Popen([
+        sys.executable, bare_metal.__file__, "--id", server_id, "--repo-id", "ns/m",
+        "--name", "m", "--port", str(_free_port()), "--engine-port", "1",
+        "--job-id", job_id, "--await-commit", *extra, "--state-dir", str(tmp_path),
+        "--", sys.executable, "-c", _MARKING_ENGINE, str(marker),
+    ], stdin=subprocess.PIPE, start_new_session=True)
+
+
+def _end_host(host):
+    with contextlib.suppress(OSError):
+        host.stdin.close()
+    host.kill()
+    host.wait()
+
+
+def test_a_server_is_recorded_with_the_job_that_started_it(tmp_path):
+    host = _launcher_host(tmp_path, tmp_path / "ran")
+    try:
+        assert _wait_for(lambda: bare_metal.running_servers(tmp_path))
+        [server] = bare_metal.running_servers(tmp_path)
+        assert server["job_id"] == "job1"
+        assert [s["id"] for s in bare_metal.servers_for_job("job1", tmp_path)] == ["abc123"]
+        assert bare_metal.servers_for_job("other", tmp_path) == []
+    finally:
+        _end_host(host)
+
+
+def test_the_engine_starts_only_once_the_launcher_commits(tmp_path):
+    marker = tmp_path / "ran"
+    host = _launcher_host(tmp_path, marker)
+    try:
+        assert _wait_for(lambda: bare_metal.running_servers(tmp_path))
+        time.sleep(0.5)
+        assert not marker.exists()  # registered, and listed, but no engine yet
+        host.stdin.write(b"commit\n")
+        host.stdin.flush()
+        assert _wait_for(marker.exists)
+        assert host.poll() is None  # the launcher going away now does not stop it
+        host.stdin.close()
+        time.sleep(0.5)
+        assert host.poll() is None
+    finally:
+        _end_host(host)
+
+
+def test_a_launcher_that_dies_before_committing_leaves_no_engine(tmp_path):
+    """The deploy was cancelled, or its runner crashed, while the host was starting:
+    the engine must not be started for a deploy nobody is waiting on."""
+    marker = tmp_path / "ran"
+    host = _launcher_host(tmp_path, marker)
+    try:
+        assert _wait_for(lambda: bare_metal.running_servers(tmp_path))
+        host.stdin.close()  # what the launcher's death does to its end of the pipe
+        assert host.wait(timeout=20) == 1
+        time.sleep(0.3)
+        assert not marker.exists()
+        assert bare_metal.running_servers(tmp_path) == []
+        assert list(tmp_path.glob("*.json")) == []
+    finally:
+        _end_host(host)
+
+
+def test_a_stop_before_the_commit_ends_the_host_without_an_engine(tmp_path):
+    marker = tmp_path / "ran"
+    host = _launcher_host(tmp_path, marker)
+    try:
+        assert _wait_for(lambda: bare_metal.running_servers(tmp_path))
+        host.terminate()
+        assert host.wait(timeout=20) == 1  # a clean exit, not the interpreter aborting
+        assert not marker.exists()
+        assert bare_metal.running_servers(tmp_path) == []
+    finally:
+        _end_host(host)
+
+
+def test_a_launcher_that_never_commits_is_given_up_on(tmp_path):
+    marker = tmp_path / "ran"
+    host = _launcher_host(tmp_path, marker, "--commit-timeout", "1")
+    try:
+        assert host.wait(timeout=20) == 1  # stdin is still open: only the timeout ends it
+        assert not marker.exists()
+        assert bare_metal.running_servers(tmp_path) == []
+    finally:
+        _end_host(host)
+
+
+def test_stopping_a_job_ends_its_servers_and_leaves_the_others(tmp_path):
+    kept_marker, ended_marker = tmp_path / "kept", tmp_path / "ended"
+    kept = _launcher_host(tmp_path, kept_marker, server_id="keep", job_id="job2")
+    ended = _launcher_host(tmp_path, ended_marker, server_id="end", job_id="job1")
+    try:
+        for host in (kept, ended):
+            host.stdin.write(b"commit\n")
+            host.stdin.flush()
+        assert _wait_for(lambda: kept_marker.exists() and ended_marker.exists())
+        assert _wait_for(lambda: len(bare_metal.running_servers(tmp_path)) == 2)
+
+        assert bare_metal.stop_servers(bare_metal.servers_for_job("job1", tmp_path),
+                                       state_dir=tmp_path) is True
+        assert [s["id"] for s in bare_metal.running_servers(tmp_path)] == ["keep"]
+        assert ended.wait(timeout=20) != 0
+        assert kept.poll() is None
+    finally:
+        _end_host(kept)
+        _end_host(ended)
+
+
+def test_a_server_that_outlives_its_stop_is_reported(tmp_path, monkeypatch):
+    server = {"id": "a", "pid": 42}
+    monkeypatch.setattr(bare_metal, "running_servers", lambda state_dir=None: [server])
+    monkeypatch.setattr(bare_metal.os, "kill", lambda pid, sig: None)
+    assert bare_metal.stop_servers([server], timeout=0.2, state_dir=tmp_path) is False

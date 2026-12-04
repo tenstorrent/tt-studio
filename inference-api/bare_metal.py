@@ -7,7 +7,10 @@
 The engine is served on loopback (some bundles' run.sh can bind nothing else), so
 this relays TT Studio's service port to it and records the server in a state file
 that inference-api lists. Like a container's exit, the host's ends the engine too.
-Stdlib only: it runs under the tt-model-manager interpreter and inference-api's.
+Started with --await-commit, it holds the engine back until its launcher writes
+"commit" to its stdin, so a launcher that dies first (a cancelled deploy) leaves
+neither an engine nor a host behind. Stdlib only: it runs under the
+tt-model-manager interpreter and inference-api's.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -30,6 +34,11 @@ _CHUNK = 64 * 1024
 _POLL_SECONDS = 1.0
 # tt-model's own stop grace: time for an engine to close its mesh before a SIGKILL.
 STOP_GRACE_SECONDS = 120
+# What a launcher writes to a host's stdin to start its engine, and how long the
+# host waits for it. The launcher commits within a poll or two of the host listing
+# itself, so this only ever expires for a launcher that is stuck.
+COMMIT = b"commit\n"
+COMMIT_TIMEOUT_SECONDS = 120
 
 
 def running_servers(state_dir: Path = STATE_DIR) -> List[Dict[str, Any]]:
@@ -43,6 +52,32 @@ def running_servers(state_dir: Path = STATE_DIR) -> List[Dict[str, Any]]:
         if _alive(server.get("pid"), server.get("id")):
             servers.append(server)
     return servers
+
+
+def servers_for_job(job_id: str, state_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """The live servers the deploy job ``job_id`` started."""
+    return [s for s in running_servers(state_dir or STATE_DIR) if s.get("job_id") == job_id]
+
+
+def stop_servers(servers: List[Dict[str, Any]], timeout: float = STOP_GRACE_SECONDS + 30,
+                 state_dir: Optional[Path] = None) -> bool:
+    """SIGTERM each server's host, which ends its engine, and wait for them to exit.
+
+    False when some are still alive after ``timeout``: they then still hold their
+    chips and port.
+    """
+    state_dir = state_dir or STATE_DIR
+    for server in servers:
+        with contextlib.suppress(OSError):
+            os.kill(server["pid"], signal.SIGTERM)
+    pending = {s["id"] for s in servers}
+    deadline = time.monotonic() + timeout
+    while pending:
+        pending &= {s["id"] for s in running_servers(state_dir)}
+        if not pending or time.monotonic() >= deadline:
+            break
+        time.sleep(0.5)
+    return not pending
 
 
 def _alive(pid: Any, server_id: Any) -> bool:
@@ -102,6 +137,42 @@ async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
         writer.close()
 
 
+async def _committed(stopping: List[bool], timeout: float) -> bool:
+    """Whether the launcher committed this server, rather than going away, running
+    out of time or having the host stopped first.
+
+    The launcher's end of the pipe closing without a commit is how its death
+    (a cancelled deploy killing its runner) reaches the host.
+    """
+    loop = asyncio.get_running_loop()
+    answer: asyncio.Future = loop.create_future()
+
+    def settle(committed: bool) -> None:
+        if not answer.done():
+            answer.set_result(committed)
+
+    def read() -> None:
+        # The raw descriptor, not sys.stdin: a thread still blocked in the buffered
+        # reader when the host exits aborts the interpreter as it finalizes.
+        line = b""
+        try:
+            while not line.endswith(b"\n"):
+                chunk = os.read(sys.stdin.fileno(), 64)
+                if not chunk:  # the launcher's end closed
+                    break
+                line += chunk
+        except (OSError, ValueError):
+            line = b""
+        with contextlib.suppress(RuntimeError):  # the host was already on its way out
+            loop.call_soon_threadsafe(settle, line == COMMIT)
+
+    threading.Thread(target=read, daemon=True).start()
+    deadline = time.monotonic() + timeout
+    while not answer.done() and not stopping and time.monotonic() < deadline:
+        await asyncio.wait({answer}, timeout=0.1)
+    return answer.done() and answer.result()
+
+
 async def _host(args: argparse.Namespace, command: List[str]) -> int:
     async def relay(client_reader, client_writer):
         try:
@@ -126,6 +197,7 @@ async def _host(args: argparse.Namespace, command: List[str]) -> int:
         "id": args.id,
         "repo_id": args.repo_id,
         "name": args.name,
+        "job_id": args.job_id or None,
         "pid": os.getpid(),
         "port": args.port,
         "engine_port": args.engine_port,
@@ -133,7 +205,10 @@ async def _host(args: argparse.Namespace, command: List[str]) -> int:
         "started_at": time.time(),
     }))
     try:
-        child = subprocess.Popen(command)
+        if args.await_commit and not await _committed(stopping, args.commit_timeout):
+            server.close()
+            return 1  # no engine was started; the state file goes below
+        child = subprocess.Popen(command, stdin=subprocess.DEVNULL)
         loop.add_signal_handler(signal.SIGTERM, child.terminate)
         if stopping:
             child.terminate()
@@ -160,6 +235,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--engine-port", type=int, required=True)
     parser.add_argument("--devices", default="")
+    parser.add_argument("--job-id", default="",
+                        help="the deploy job that started this server, so cancelling it can find it")
+    parser.add_argument("--await-commit", action="store_true",
+                        help="start the engine only once the launcher writes 'commit' to stdin")
+    parser.add_argument("--commit-timeout", type=float, default=COMMIT_TIMEOUT_SECONDS)
     parser.add_argument("--state-dir", type=Path, default=STATE_DIR)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
