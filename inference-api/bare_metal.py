@@ -7,8 +7,10 @@
 The engine is served on loopback (some bundles' run.sh can bind nothing else), so
 this relays TT Studio's service port to it and records the server in a state file
 that inference-api lists. Like a container's exit, the host's ends the engine too.
-The only engine it runs is ``tt-model serve`` for the bundle it is given, and it
-checks everything it is told before using it.
+Started with --await-commit, it holds the engine back until its launcher writes
+"commit" to its stdin, so a launcher that dies first (a cancelled deploy) leaves
+neither an engine nor a host behind. The only engine it runs is ``tt-model serve``
+for the bundle it is given, and it checks everything it is told before using it.
 Stdlib only: it runs under the tt-model-manager interpreter and inference-api's.
 """
 
@@ -24,6 +26,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -46,6 +49,11 @@ _CHUNK = 64 * 1024
 _POLL_SECONDS = 1.0
 # tt-model's own stop grace: time for an engine to close its mesh before a SIGKILL.
 STOP_GRACE_SECONDS = 120
+# What a launcher writes to a host's stdin to start its engine, and how long the
+# host waits for it. The launcher commits within a poll or two of the host listing
+# itself, so this only ever expires for a launcher that is stuck.
+COMMIT = b"commit\n"
+COMMIT_TIMEOUT_SECONDS = 120
 
 
 def running_servers(state_dir: Path = STATE_DIR) -> List[Dict[str, Any]]:
@@ -61,13 +69,56 @@ def running_servers(state_dir: Path = STATE_DIR) -> List[Dict[str, Any]]:
     return servers
 
 
+def _argv(pid: Any) -> List[str]:
+    """The command line of ``pid``; empty when no such process is visible."""
+    try:
+        pid = int(pid)
+        return Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\0")
+    except (TypeError, ValueError):
+        return []
+    except OSError:
+        pass
+    if Path("/proc/self").exists():  # procfs is mounted and has no such process
+        return []
+    try:  # no procfs (a macOS dev machine): ask ps instead
+        done = subprocess.run(
+            ["ps", "-ww", "-o", "command=", "-p", str(pid)],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return done.stdout.split()
+
+
+def servers_for_job(job_id: str, state_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """The live servers the deploy job ``job_id`` started."""
+    return [s for s in running_servers(state_dir or STATE_DIR) if s.get("job_id") == job_id]
+
+
+def stop_servers(servers: List[Dict[str, Any]], timeout: float = STOP_GRACE_SECONDS + 30,
+                 state_dir: Optional[Path] = None) -> bool:
+    """SIGTERM each server's host, which ends its engine, and wait for them to exit.
+
+    False when some are still alive after ``timeout``: they then still hold their
+    chips and port.
+    """
+    state_dir = state_dir or STATE_DIR
+    for server in servers:
+        with contextlib.suppress(OSError):
+            os.kill(server["pid"], signal.SIGTERM)
+    pending = {s["id"] for s in servers}
+    deadline = time.monotonic() + timeout
+    while pending:
+        pending &= {s["id"] for s in running_servers(state_dir)}
+        if not pending or time.monotonic() >= deadline:
+            break
+        time.sleep(0.5)
+    return not pending
+
+
 def _alive(pid: Any, server_id: Any) -> bool:
     """Whether ``pid`` is still this server's host, not a reused pid."""
-    try:
-        argv = Path(f"/proc/{int(pid)}/cmdline").read_bytes().decode(errors="replace")
-    except (OSError, TypeError, ValueError):
-        return False
-    return str(server_id) in argv.split("\0")
+    return str(server_id) in _argv(pid)
 
 
 def _group_members() -> List[int]:
@@ -118,6 +169,42 @@ async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
         writer.close()
 
 
+async def _committed(stopping: List[bool], timeout: float) -> bool:
+    """Whether the launcher committed this server, rather than going away, running
+    out of time or having the host stopped first.
+
+    The launcher's end of the pipe closing without a commit is how its death
+    (a cancelled deploy killing its runner) reaches the host.
+    """
+    loop = asyncio.get_running_loop()
+    answer: asyncio.Future = loop.create_future()
+
+    def settle(committed: bool) -> None:
+        if not answer.done():
+            answer.set_result(committed)
+
+    def read() -> None:
+        # The raw descriptor, not sys.stdin: a thread still blocked in the buffered
+        # reader when the host exits aborts the interpreter as it finalizes.
+        line = b""
+        try:
+            while not line.endswith(b"\n"):
+                chunk = os.read(sys.stdin.fileno(), 64)
+                if not chunk:  # the launcher's end closed
+                    break
+                line += chunk
+        except (OSError, ValueError):
+            line = b""
+        with contextlib.suppress(RuntimeError):  # the host was already on its way out
+            loop.call_soon_threadsafe(settle, line == COMMIT)
+
+    threading.Thread(target=read, daemon=True).start()
+    deadline = time.monotonic() + timeout
+    while not answer.done() and not stopping and time.monotonic() < deadline:
+        await asyncio.wait({answer}, timeout=0.1)
+    return answer.done() and answer.result()
+
+
 def _is_port(value: str) -> bool:
     return bool(_PORT.fullmatch(value)) and 1 <= int(value) <= 65535
 
@@ -158,6 +245,7 @@ async def _host(args: argparse.Namespace) -> int:
         "id": args.id,
         "repo_id": args.repo_id,
         "name": args.name,
+        "job_id": args.job_id or None,
         "pid": os.getpid(),
         "port": args.port,
         "engine_port": args.engine_port,
@@ -165,10 +253,13 @@ async def _host(args: argparse.Namespace) -> int:
         "started_at": time.time(),
     }))
     try:
+        if args.await_commit and not await _committed(stopping, args.commit_timeout):
+            server.close()
+            return 1  # no engine was started; the state file goes below
         # main() checked both to characters shlex leaves as they are, so quoting them
         # changes nothing; no value reaches the engine's command line unquoted.
         command = engine_command(shlex.quote(args.repo_id), shlex.quote(str(args.engine_port)))
-        child = subprocess.Popen(command)
+        child = subprocess.Popen(command, stdin=subprocess.DEVNULL)
         loop.add_signal_handler(signal.SIGTERM, child.terminate)
         if stopping:
             child.terminate()
@@ -213,6 +304,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--engine-port", type=_port, required=True)
     parser.add_argument("--devices", default="",
                         type=_matching(_DEVICES, "device list", optional=True))
+    parser.add_argument("--job-id", default="", type=_matching(_NAME, "job id", optional=True),
+                        help="the deploy job that started this server, so cancelling it can find it")
+    parser.add_argument("--await-commit", action="store_true",
+                        help="start the engine only once the launcher writes 'commit' to stdin")
+    parser.add_argument("--commit-timeout", type=float, default=COMMIT_TIMEOUT_SECONDS)
     parser.add_argument("--state-dir", type=Path, default=STATE_DIR)
     args = parser.parse_args(argv)
     return asyncio.run(_host(args))

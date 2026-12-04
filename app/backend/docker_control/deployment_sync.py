@@ -95,6 +95,32 @@ def _warn_if_resurrecting_reaped(dep, job_id: str) -> None:
         )
 
 
+def stop_cancelled_job_server(dep, container_id: str) -> bool:
+    """Stop what a deploy the user cancelled went on to start.
+
+    A container is stopped through docker-control. A v6 bundle's server is a host
+    process that docker-control has never heard of, so it is stopped through
+    tt-model-manager, by the bundle the record names. False only when such a server
+    could not be stopped: it is still running, and the caller must keep the record
+    rather than hide an engine that holds chips.
+    """
+    if getattr(dep, "community_model_id", None):
+        from docker_control.tt_model_client import stop_community_deployment
+        from shared_config.community_model_config import parse_community_model_id
+
+        try:
+            repo_id, profile = parse_community_model_id(dep.community_model_id)
+        except ValueError:
+            repo_id, profile = dep.model_name, None
+        return stop_community_deployment(repo_id, profile).get("status") == "success"
+    try:
+        from docker_control.docker_utils import stop_container
+        stop_container(container_id)
+    except Exception as e:
+        logger.warning(f"[deployment_sync] Cleanup of user-stopped container {container_id} failed: {e}")
+    return True
+
+
 def _do_sync(job_id: str, progress_data: dict) -> None:
     """Apply a FastAPI progress update to the corresponding ModelDeployment record.
 
@@ -117,20 +143,20 @@ def _do_sync(job_id: str, progress_data: dict) -> None:
             # User stopped/deleted this deployment mid-startup: don't resurrect it.
             # Remove the container FastAPI just created and keep the record stopped.
             if getattr(dep, "stopped_by_user", False):
-                if real_container_id:
-                    try:
-                        from docker_control.docker_utils import stop_container
-                        stop_container(real_container_id)
-                    except Exception as e:
-                        logger.warning(
-                            f"[deployment_sync] Cleanup of user-stopped job {job_id} failed: {e}"
-                        )
-                dep.status = "stopped"
-                dep.save()
-                logger.info(
-                    f"[deployment_sync] Job {job_id} completed but was user-stopped; cleaned up"
-                )
-                return
+                if real_container_id and not stop_cancelled_job_server(dep, real_container_id):
+                    # Still running: show it as deployed, where it can be stopped.
+                    logger.warning(
+                        f"[deployment_sync] Job {job_id} completed after it was user-stopped "
+                        f"and its server could not be stopped; keeping it as running"
+                    )
+                    dep.stopped_by_user = False
+                else:
+                    dep.status = "stopped"
+                    dep.save()
+                    logger.info(
+                        f"[deployment_sync] Job {job_id} completed but was user-stopped; cleaned up"
+                    )
+                    return
             if real_container_id:
                 _warn_if_resurrecting_reaped(dep, job_id)
                 dep.container_id = real_container_id

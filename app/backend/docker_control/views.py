@@ -52,7 +52,7 @@ from .artifact_resolution import (
 )
 from .artifact_resolution import training_image_override as _training_image_override
 from .tt_inference_client import start_chat_deployment, tool_calling_launch_flags, resolve_deploy_image
-from .tt_model_client import bare_metal_servers
+from .tt_model_client import bare_metal_servers, cancel_community_deployment, stop_host_server
 from .docker_control_client import (
     ContainerNotFound,
     get_docker_client,
@@ -1520,16 +1520,19 @@ def _sync_chat_deployment_record(job_id: str, progress_data: dict) -> None:
             # User stopped/deleted this deployment mid-startup: don't resurrect it.
             # Remove the container FastAPI just created and keep the record stopped.
             if getattr(dep, "stopped_by_user", False):
-                if real_container_id:
-                    try:
-                        from docker_control.docker_utils import stop_container
-                        stop_container(real_container_id)
-                    except Exception as e:
-                        logger.warning(f"Cleanup of user-stopped job {job_id} failed: {e}")
-                dep.status = "stopped"
-                dep.save()
-                logger.info(f"Job {job_id} completed but was user-stopped; cleaned up")
-                return
+                from docker_control.deployment_sync import stop_cancelled_job_server
+                if real_container_id and not stop_cancelled_job_server(dep, real_container_id):
+                    # Still running: show it as deployed, where it can be stopped.
+                    logger.warning(
+                        f"Job {job_id} completed after it was user-stopped and its server "
+                        f"could not be stopped; keeping it as running"
+                    )
+                    dep.stopped_by_user = False
+                else:
+                    dep.status = "stopped"
+                    dep.save()
+                    logger.info(f"Job {job_id} completed but was user-stopped; cleaned up")
+                    return
             if real_container_id:
                 from docker_control.deployment_sync import _warn_if_resurrecting_reaped
                 _warn_if_resurrecting_reaped(dep, job_id)
@@ -1583,15 +1586,45 @@ class CancelDeploymentView(APIView):
             if real:
                 targets.add(real)
 
+        not_stopped = []
         for target in targets:
             # The pre-pull id isn't an inference job — request_pull_cancel() above
             # handles it; only forward the real inference job id to inference-api.
             if pull_job is not None and target == job_id:
                 continue
+            # A community deploy's server can take minutes to stop (its engine closes
+            # the mesh), and until it has, it holds its chips. So a cancel of one is
+            # waited on, and one that fails does not mark the deploy stopped: that would
+            # report the chips free, and nothing deployed, with the engine still running.
+            community = _community_deployment_for(target)
+            if community:
+                # The intent is recorded first, as a stop does: the deploy can finish while
+                # its server is being stopped, and deployment_sync must then see a deploy
+                # the user cancelled, not adopt the dying server as a running one.
+                was_stopped_by_user = community.stopped_by_user
+                community.stopped_by_user = True
+                community.save()
+                outcome = cancel_community_deployment(target)
+                if outcome.get("status") == "error":
+                    current = ModelDeployment.objects.filter(id=community.id).first()
+                    if current:
+                        current.stopped_by_user = was_stopped_by_user
+                        current.save()
+                    not_stopped.append(
+                        f"Could not cancel {community.model_name}: {outcome.get('message')}. "
+                        "It may still be running; cancel it again, or stop it once it is listed."
+                    )
+                continue
             try:
                 requests.post(_build_fastapi_url(f"run/cancel/{target}"), timeout=5)
             except Exception as e:
                 logger.warning(f"cancel: inference-api cancel failed for {target}: {e}")
+
+        if not_stopped:
+            return Response(
+                {"status": "error", "job_id": job_id, "message": " ".join(not_stopped)},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
 
         stopped = 0
         for target in targets:
@@ -3577,6 +3610,22 @@ def _community_deployment_for(container_id):
     return deployment
 
 
+def _host_server_for(container_id):
+    """The v6 bundle host server with this id, or None.
+
+    Only asked about once the backend has deployed a community model, so stopping a
+    plain container costs no call to inference-api.
+    """
+    from docker_control.models import ModelDeployment
+
+    try:
+        if not any(dep.community_model_id for dep in ModelDeployment.objects.all()):
+            return None
+        return next((s for s in bare_metal_servers() if s["id"] == container_id), None)
+    except requests.RequestException:
+        return None
+
+
 def _stop_community_deployment(deployment, truncated):
     """Stop a community deployment via its launcher and record the outcome.
 
@@ -3652,6 +3701,22 @@ async def _astream_stop_remove_container(container_id, truncated):
             await asyncio.to_thread(update_deploy_cache)
         except Exception:
             pass
+        return
+
+    # A v6 bundle's host server that no record leads to (its deploy was cancelled, or
+    # its record is gone) is no container, so docker would call it already stopped
+    # while it kept its chips. It is stopped through tt-model-manager by its bundle.
+    server = await asyncio.to_thread(_host_server_for, container_id)
+    if server is not None:
+        yield f"Stopping {server['name']} via tt-model-manager (this can take a few minutes)…"
+        error = await asyncio.to_thread(stop_host_server, server)
+        if error:
+            raise _StopFailed(f"{error}. The model is still running; try stopping it again.")
+        try:
+            await asyncio.to_thread(update_deploy_cache)
+        except Exception:
+            pass
+        yield f"{server['name']} stopped and removed successfully"
         return
 
     def _mark_stopped():

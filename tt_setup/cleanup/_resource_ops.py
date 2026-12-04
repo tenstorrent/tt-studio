@@ -452,21 +452,49 @@ def _remove_tt_studio_network_containers(has_docker_access):
         return 0
 
 
-def _stop_bare_metal_servers():
+def _bare_metal_module():
+    """inference-api's bare_metal module, loaded from its file.
+
+    It owns the record of the v6 bundle servers TT Studio runs on the host and
+    the check that a record's host process is really alive, so cleanup asks it
+    rather than keeping a second copy of either.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "bare_metal", os.path.join(INFERENCE_API_DIR, "bare_metal.py"))
+    bare_metal = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bare_metal)
+    return bare_metal
+
+
+def _host_bundle_servers():
+    """The v6 bundle servers running on the host: the recorded ones whose host
+    process is still alive (a stale record, or one whose pid was reused, is not
+    listed). [] when none run or inference-api's module can't be loaded."""
+    try:
+        return list(_bare_metal_module().running_servers())
+    except Exception:
+        return []
+
+
+def _stop_bare_metal_servers(repo_id=None):
     """Stop the v6 bundle servers, which run on the host where docker cannot see them.
 
     A SIGTERM to a server's host stops it as TT Studio's own stop does, giving the
-    engine time to close its mesh. Returns the number stopped.
+    engine time to close its mesh. `repo_id` limits it to one bundle's servers.
+    Returns the number stopped.
     """
-    import importlib.util
     import signal
 
     try:
-        spec = importlib.util.spec_from_file_location(
-            "bare_metal", os.path.join(INFERENCE_API_DIR, "bare_metal.py"))
-        bare_metal = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(bare_metal)
-        servers = bare_metal.running_servers()
+        bare_metal = _bare_metal_module()
+
+        def running():
+            return [s for s in bare_metal.running_servers()
+                    if repo_id is None or str(s.get("repo_id")).casefold() == repo_id.casefold()]
+
+        servers = running()
         for server in servers:
             try:
                 os.kill(server["pid"], signal.SIGTERM)
@@ -476,7 +504,7 @@ def _stop_bare_metal_servers():
         left = servers
         while left and time.monotonic() < deadline:
             time.sleep(0.5)
-            left = bare_metal.running_servers()
+            left = running()
         return len(servers) - len(left)
     except Exception:
         return 0
@@ -527,21 +555,21 @@ def _write_browser_cleanup_sentinel():
         return None
 
 
-def _deployed_model_names(has_docker_access):
-    """Names of currently-running model deployment containers (vLLM / YOLO / TTS …),
-    i.e. tt-inference-server / media-inference-server images — distinct from the
-    frontend/backend/agent/chroma app stack. Read-only.
+def _docker_deployment_names(has_docker_access):
+    """Names of running model-deployment containers: tt-inference-server /
+    media-inference-server images, plus anything tt-model labelled (a v5.1
+    community bundle's image is named after the bundle, so the globs miss it) —
+    distinct from the frontend/backend/agent/chroma app stack. Read-only.
 
     Runs `docker ps` WITHOUT sudo so just showing a count never triggers a password
-    prompt. Returns None if docker is inaccessible (so callers show "preserved"
-    rather than a misleading "none"), [] if nothing is running, else the names.
-    """
+    prompt. None when docker can't be queried."""
     if not has_docker_access:
         return None
     model_globs = ("*tt-inference-server*", "*tt-media-inference-server*")
     try:
         result = subprocess.run(
-            ["docker", "ps", "--format", "{{.Names}}\t{{.Image}}"],
+            ["docker", "ps", "--format",
+             '{{.Names}}\t{{.Image}}\t{{index .Labels "org.tenstorrent.tt-model"}}'],
             capture_output=True, text=True, check=False,
         )
         if result.returncode != 0:
@@ -550,12 +578,62 @@ def _deployed_model_names(has_docker_access):
         for line in result.stdout.splitlines():
             if "\t" not in line:
                 continue
-            name, image = line.split("\t", 1)
-            if any(fnmatch.fnmatch(image, g) for g in model_globs):
+            name, image, *label = line.split("\t")
+            if any(fnmatch.fnmatch(image, g) for g in model_globs) or (label and label[0].strip()):
                 names.append(name.strip())
         return names
     except Exception:
         return None
+
+
+def _deployed_model_names(has_docker_access):
+    """Names of currently-running model deployments: the docker ones
+    (`_docker_deployment_names`) plus v6 community bundles, which run on the host
+    where docker can't see them. Read-only.
+
+    Returns None if docker is inaccessible and no host bundle is running (so
+    callers show "preserved" rather than a misleading "none"), [] if nothing is
+    running, else the names.
+    """
+    host = [s.get("repo_id") or s.get("name") or str(s.get("id"))
+            for s in _host_bundle_servers()]
+    docker = _docker_deployment_names(has_docker_access)
+    if docker is None:
+        return host or None
+    return docker + host
+
+
+def _docker_shared_inventory(has_docker_access):
+    """How many Docker objects --purge-all removes machine-wide.
+
+    Volumes (`volume_id_*`, `tt_studio_*_data`), image refs and the deployment
+    containers on tt_studio_network are plain Docker objects: they carry no label
+    saying which TT-Studio checkout made them and their names are the same for every
+    checkout, so purging them reaches every install on this machine, not just this
+    one. Host bundles are not counted: their records live in this install's tree.
+    Zeros when docker can't be queried.
+    """
+    counts = {"model_volumes": 0, "app_volumes": 0, "images": 0, "deployments": 0}
+    sudo_prefix = ["sudo"] if not has_docker_access else []
+    try:
+        volumes = subprocess.run(
+            sudo_prefix + ["docker", "volume", "ls", "-q"],
+            capture_output=True, text=True, check=False,
+        ).stdout.split()
+        counts["model_volumes"] = sum(1 for v in volumes if _is_model_volume(v))
+        counts["app_volumes"] = sum(1 for v in volumes if _is_marketplace_app_volume(v))
+        images = set()
+        for ref in _CLEANUP_IMAGE_REFS:
+            listed = subprocess.run(
+                sudo_prefix + ["docker", "image", "ls", "--filter", f"reference={ref}", "-q"],
+                capture_output=True, text=True, check=False,
+            )
+            images.update(listed.stdout.split())
+        counts["images"] = len(images)
+        counts["deployments"] = len(_docker_deployment_names(has_docker_access) or [])
+    except Exception:
+        return {key: 0 for key in counts}
+    return counts
 
 
 def _running_container_names(has_docker_access):

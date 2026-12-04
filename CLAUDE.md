@@ -50,7 +50,7 @@ python run.py run <model>     # setup + start + deploy <model> in one step, from
 python run.py --dev           # dev mode: hot-reload frontend & backend, mount source
 python run.py --stop          # stop containers, keep the persistent volume
 python run.py --stop-model    # stop one deployed model + reset its chip(s); bare flag opens a picker, or pass a name
-python run.py --purge-all     # wipe containers, volumes, HF-cached models and .env
+python run.py --purge-all     # wipe containers, volumes, HF-cached models and .env (Docker objects are machine-wide: asks even with --yes unless --all-installs)
 python run.py --purge-model   # uninstall specific model(s); bare flag opens a picker
 python run.py --logs          # stream all container logs (docker compose logs -f, env-file wired)
 python run.py --info          # re-show the "TT Studio is ready" summary (URLs, mode, hardware)
