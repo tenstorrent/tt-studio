@@ -576,9 +576,22 @@ python run.py --switch v2.9.0-rc1   # a release tag / RC
 ```
 Fetches origin and checks out the given branch (fast-forwarded to origin) or tag
 (detached HEAD), then exits — re-run `python run.py` (or `tt-studio`) to start on
-that version. It refuses to run if your checkout has uncommitted changes, and if
-TT-Studio is currently running you should `--stop` and start again so the stack
-matches the new code.
+that version. It refuses to run if your checkout has uncommitted changes (and
+lists the files), and if TT-Studio is currently running you should `--stop` and
+start again so the stack matches the new code.
+
+One file is exempt: `app/backend/shared_config/models_from_inference_server.json`
+is rewritten by the launcher's catalog sync on every start, so it is usually
+"modified" and release candidates change it too, which blocks `git switch`. When
+it is the only modified file and holds nothing but regenerated content,
+`--switch` saves your copy to `logs/catalog-backups/`, restores the committed
+catalog and carries on (the next start regenerates it). A staged change, a file
+that isn't a catalog, or hand-curated entries are treated as your own work and
+block the switch like any other edit.
+
+Upgrading from v2.13.0, whose `--switch` predates this: run
+`git checkout -- app/backend/shared_config/models_from_inference_server.json`
+once (or `git stash`) before `git switch` / `--switch`.
 
 ### Uninstalling
 ```bash
