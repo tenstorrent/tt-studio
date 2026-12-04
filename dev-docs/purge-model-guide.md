@@ -66,6 +66,33 @@ shows, e.g. `Llama-3.1-8B-Instruct`):
   suggests close matches — with several models named, it's all-or-nothing, so a
   typo never purges the rest of the list.
 
+## Community bundles
+
+Community bundles (the ones deployed from the community catalog, named by their
+Hugging Face repo id such as `mando2222/vibethinker-3b-blackhole-v51`) are models
+too, and `--purge-model` takes the repo id (any capitalisation, or a unique part
+of it), or lists them in the picker next to the catalog models:
+
+```bash
+python run.py --purge-model mando2222/vibethinker-3b-blackhole-v51
+```
+
+What goes depends on the bundle kind, and `tt-model rm` (tt-model-manager's own
+remover, from the artifact TT-Studio installs) does the part that is its to know:
+
+| Artifact | v5.1 container bundle | v6 bundle (runs on the host) |
+| --- | --- | --- |
+| Running server | stopped through tt-model-manager so the mesh is closed and reset | host engine stopped first (SIGTERM to its host, as `--purge-all` does) |
+| Image, pulled manifest, host caches | removed by `tt-model rm` (the image stays while another pulled package uses it) | n/a |
+| Install folder (under tt-model's cache dir) | n/a | removed by `tt-model rm` |
+| Index entry | removed by `tt-model rm` | removed by `tt-model rm` |
+| Weights | the bundle's Hugging Face cache entries, **kept while another installed bundle or catalog model uses the same repo** | same |
+
+A bundle that is in the community catalog but not installed answers
+"nothing installed" rather than "Unknown model". If tt-model-manager is not
+installed the weights and image are still removed, and the summary says to run
+`tt-model rm <id>` for the rest.
+
 ## Why was the image kept?
 
 Model Docker images are shared: several models often run from the same tag

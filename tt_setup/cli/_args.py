@@ -221,7 +221,7 @@ def _entry(
     stop_model: Optional[List[str]] = typer.Option(None, "--stop-model", metavar="MODEL", help="Stop one deployed model and reset the chip(s) it was using; the stack keeps running. Repeatable; bare --stop-model opens an interactive picker.", rich_help_panel="Lifecycle"),
     # ── Reset (--purge-all) ──────────────────────────────────────────────────
     purge_all: bool = typer.Option(False, "--purge-all", help="Stop and wipe everything incl. persistent data and .env.", rich_help_panel="Reset (--purge-all)"),
-    purge_model: Optional[List[str]] = typer.Option(None, "--purge-model", metavar="MODEL", help="Uninstall one model: weights, volume, env, container (image if unshared). Repeatable; bare --purge-model opens an interactive picker.", rich_help_panel="Reset (--purge-all)"),
+    purge_model: Optional[List[str]] = typer.Option(None, "--purge-model", metavar="MODEL", help="Uninstall one model, catalog or community bundle (author/name): weights, volume, env, container (image if unshared). Repeatable; bare --purge-model opens an interactive picker.", rich_help_panel="Reset (--purge-all)"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip the --purge-all / --purge-model confirmation prompt.", rich_help_panel="Reset (--purge-all)"),
     keep_hf_cache: bool = typer.Option(False, "--keep-hf-cache", help="With --purge-all / --uninstall: leave downloaded Hugging Face model weights in place.", rich_help_panel="Reset (--purge-all)"),
     all_installs: bool = typer.Option(False, "--all-installs", help="With --purge-all / --uninstall: confirm that removing Docker volumes, images and model containers also affects other TT-Studio installs on this machine, so --yes needs no extra prompt.", rich_help_panel="Reset (--purge-all)"),
