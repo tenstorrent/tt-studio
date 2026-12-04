@@ -137,6 +137,8 @@ class CleanupAllTests(unittest.TestCase):
                 stack.enter_context(patch.object(_cl_orch, "check_docker_access", return_value=True))
                 stack.enter_context(patch.object(_cl_orch, "_docker_reclaimable_bytes", return_value={
                     "images": 0, "model_volumes": 0, "app_volumes": 0, "anon_volumes": 0}))
+                stack.enter_context(patch.object(_cl_orch, "_docker_shared_inventory", return_value={
+                    "model_volumes": 0, "app_volumes": 0, "images": 0, "deployments": 0}))
                 stack.enter_context(patch("builtins.input", return_value="n"))
                 stack.enter_context(patch.object(_cl_orch,
                     "_cleanup_runtime",
@@ -195,6 +197,8 @@ class CleanupAllTests(unittest.TestCase):
                 stack.enter_context(patch.object(_cl_orch, "check_docker_access", return_value=True))
                 stack.enter_context(patch.object(_cl_orch, "_docker_reclaimable_bytes", return_value={
                     "images": 0, "model_volumes": 0, "app_volumes": 0, "anon_volumes": 0}))
+                stack.enter_context(patch.object(_cl_orch, "_docker_shared_inventory", return_value={
+                    "model_volumes": 0, "app_volumes": 0, "images": 0, "deployments": 0}))
                 stack.enter_context(patch.object(_cl_orch, "_cleanup_runtime"))
                 stack.enter_context(patch.object(_cl_orch, "_remove_local_tt_studio_images", return_value=0))
                 stack.enter_context(patch.object(_cl_orch, "_remove_tt_studio_model_volumes", return_value=0))
@@ -238,6 +242,8 @@ class CleanupAllTests(unittest.TestCase):
                 stack.enter_context(patch.object(_cl_orch, "check_docker_access", return_value=True))
                 stack.enter_context(patch.object(_cl_orch, "_docker_reclaimable_bytes", return_value={
                     "images": 0, "model_volumes": 0, "app_volumes": 0, "anon_volumes": 0}))
+                stack.enter_context(patch.object(_cl_orch, "_docker_shared_inventory", return_value={
+                    "model_volumes": 0, "app_volumes": 0, "images": 0, "deployments": 0}))
                 stack.enter_context(patch.object(_cl_orch, "_cleanup_runtime"))
                 stack.enter_context(patch.object(_cl_orch, "_remove_local_tt_studio_images", return_value=0))
                 stack.enter_context(patch.object(_cl_orch, "_remove_tt_studio_model_volumes", return_value=0))
@@ -282,6 +288,159 @@ class CleanupAllTests(unittest.TestCase):
                     run.cleanup_resources(args)
 
             self.assertEqual(user_config.read_text(), original)
+
+
+class PurgeAllSharedDockerTests(unittest.TestCase):
+    """Docker volumes, images and model containers are machine-wide objects with
+    no per-install label: every TT-Studio checkout on the box uses the same
+    volume_id_* / tt_studio_*_data names and the same image refs. --purge-all
+    therefore has to say it reaches them, and --yes alone must not be enough."""
+
+    _patch_cleanup_paths = CleanupAllTests._patch_cleanup_paths
+
+    SHARED = {"model_volumes": 4, "app_volumes": 2, "images": 7, "deployments": 1}
+    NONE = {"model_volumes": 0, "app_volumes": 0, "images": 0, "deployments": 0}
+    SIZES = {"images": 60 * 10**9, "model_volumes": 40 * 10**9,
+             "app_volumes": 10**9, "anon_volumes": 0}
+
+    def _run(self, *, yes, all_installs=False, inventory=None, answer="n",
+             tty=True, sizes=None):
+        """cleanup_resources(--purge-all) in a throwaway root. Returns a dict with
+        the result, whether the user was prompted, what docker removal ran, the
+        panel/console text, and the root."""
+        out = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            persistent = root / "tt_studio_persistent_volume"
+            persistent.mkdir()
+            env_file = root / ".env"
+            env_file.write_text("HF_TOKEN=x\n")
+            sentinel = root / "app" / "frontend" / "public" / ".cleanup-pending"
+            asked, removed, text = [], [], []
+            with contextlib.ExitStack() as stack:
+                for patcher in self._patch_cleanup_paths(root, sentinel):
+                    stack.enter_context(patcher)
+                stack.enter_context(patch.object(
+                    _cl_orch, "get_env_var", side_effect=lambda name, default="": default))
+                stack.enter_context(patch.object(_cl_orch, "check_docker_access", return_value=True))
+                stack.enter_context(patch.object(
+                    _cl_orch, "_docker_reclaimable_bytes", return_value=sizes or self.SIZES))
+                stack.enter_context(patch.object(
+                    _cl_orch, "_docker_shared_inventory",
+                    return_value=inventory if inventory is not None else self.SHARED))
+                stack.enter_context(patch.object(
+                    _cl_orch, "_cleanup_runtime",
+                    side_effect=lambda *a, **k: removed.append("runtime")))
+                for name in ("_remove_local_tt_studio_images", "_remove_tt_studio_model_volumes",
+                             "_remove_marketplace_app_volumes", "_prune_anonymous_volumes"):
+                    stack.enter_context(patch.object(
+                        _cl_orch, name, side_effect=lambda *a, _n=name, **k: removed.append(_n) or 0))
+                stack.enter_context(patch.object(_cl_orch.sys.stdin, "isatty", return_value=tty))
+                stack.enter_context(patch("builtins.input", side_effect=lambda *a: asked.append(a) or answer))
+                real_notice = _cl_orch.notice_panel
+                stack.enter_context(patch.object(
+                    _cl_orch, "notice_panel",
+                    side_effect=lambda title, lines, **k: text.append(title + "\n" + "\n".join(lines))
+                    or real_notice(title, lines, **k)))
+                buffer = io.StringIO()
+                with contextlib.redirect_stdout(buffer):
+                    out["result"] = run.cleanup_resources(SimpleNamespace(
+                        cleanup_all=True, yes=yes, all_installs=all_installs,
+                        no_sudo=True, dev=False))
+                text.append(buffer.getvalue())
+            out.update(asked=asked, removed=removed, text="\n".join(text),
+                       state_survived=persistent.exists() and env_file.exists())
+        return out
+
+    def test_yes_alone_still_asks_when_docker_objects_are_shared(self):
+        out = self._run(yes=True, answer="n")
+        self.assertEqual(len(out["asked"]), 1)
+        self.assertFalse(out["result"])
+        self.assertEqual(out["removed"], [])
+        self.assertTrue(out["state_survived"])
+
+    def test_yes_alone_proceeds_once_the_user_confirms(self):
+        out = self._run(yes=True, answer="y")
+        self.assertEqual(len(out["asked"]), 1)
+        self.assertTrue(out["result"])
+        self.assertIn("_remove_tt_studio_model_volumes", out["removed"])
+        self.assertFalse(out["state_survived"])
+
+    def test_all_installs_with_yes_skips_the_prompt(self):
+        out = self._run(yes=True, all_installs=True)
+        self.assertEqual(out["asked"], [])
+        self.assertTrue(out["result"])
+        self.assertIn("_remove_local_tt_studio_images", out["removed"])
+
+    def test_all_installs_without_yes_still_prompts(self):
+        out = self._run(yes=False, all_installs=True, answer="n")
+        self.assertEqual(len(out["asked"]), 1)
+        self.assertFalse(out["result"])
+        self.assertEqual(out["removed"], [])
+
+    def test_non_interactive_yes_without_the_flag_refuses_and_names_the_flag(self):
+        out = self._run(yes=True, tty=False)
+        self.assertEqual(out["asked"], [])
+        self.assertFalse(out["result"])
+        self.assertEqual(out["removed"], [])
+        self.assertTrue(out["state_survived"])
+        self.assertIn("--all-installs", out["text"])
+
+    def test_non_interactive_with_the_flag_proceeds(self):
+        out = self._run(yes=True, all_installs=True, tty=False)
+        self.assertTrue(out["result"])
+
+    def test_yes_is_unchanged_when_no_shared_docker_object_exists(self):
+        out = self._run(yes=True, inventory=self.NONE,
+                        sizes={"images": 0, "model_volumes": 0, "app_volumes": 0, "anon_volumes": 0})
+        self.assertEqual(out["asked"], [])
+        self.assertTrue(out["result"])
+
+    def test_danger_panel_says_other_installs_are_affected_with_counts(self):
+        out = self._run(yes=False, answer="n")
+        text = out["text"]
+        self.assertIn("other TT-Studio installs", text)
+        self.assertIn("4 model volume", text)
+        self.assertIn("2 app volume", text)
+        self.assertIn("7 image", text)
+        self.assertIn("1 running", text)
+        self.assertIn(run._format_bytes(101 * 10**9), text)  # volumes + images
+
+    def test_danger_panel_is_silent_about_other_installs_when_nothing_is_shared(self):
+        out = self._run(yes=False, inventory=self.NONE, answer="n")
+        self.assertNotIn("other TT-Studio installs", out["text"])
+
+
+class SharedDockerInventoryTests(unittest.TestCase):
+    def test_counts_the_objects_purge_all_removes(self):
+        def fake_run(cmd, **kwargs):
+            joined = " ".join(cmd)
+            if cmd[:3] == ["docker", "volume", "ls"]:
+                return SimpleNamespace(returncode=0, stderr="", stdout="\n".join([
+                    "volume_id_a", "volume_id_b", "tt_studio_open_webui_data",
+                    "tt_studio_data", "unrelated_vol", "app_hf_cache"]))
+            if cmd[:3] == ["docker", "image", "ls"]:
+                ref = [c for c in cmd if c.startswith("reference=")][0]
+                ids = {"reference=ghcr.io/tenstorrent/tt-studio/*": "aaa\nbbb",
+                       "reference=chromadb/chroma": "bbb\nccc"}.get(ref, "")
+                return SimpleNamespace(returncode=0, stderr="", stdout=ids)
+            if cmd[:2] == ["docker", "ps"]:
+                return SimpleNamespace(returncode=0, stderr="", stdout=(
+                    "tt-inference-server-1\tghcr.io/x/tt-inference-server/vllm:1\t\n"
+                    "tt_studio_backend\tghcr.io/x/tt-studio/backend:1\t\n"))
+            raise AssertionError(joined)
+
+        with patch("subprocess.run", side_effect=fake_run), \
+             patch.object(_cl_rops, "_host_bundle_servers", return_value=[{"repo_id": "ns/host"}]):
+            counts = run._docker_shared_inventory(has_docker_access=True)
+        self.assertEqual(counts, {"model_volumes": 2, "app_volumes": 1,
+                                  "images": 3, "deployments": 1})  # host bundles are this install's own
+
+    def test_zeros_when_docker_is_unavailable(self):
+        with patch("subprocess.run", side_effect=FileNotFoundError("docker")), \
+             patch.object(_cl_rops, "_host_bundle_servers", return_value=[]):
+            self.assertEqual(run._docker_shared_inventory(has_docker_access=True),
+                             {"model_volumes": 0, "app_volumes": 0, "images": 0, "deployments": 0})
 
 
 class CleanupDockerSurfaceTests(unittest.TestCase):

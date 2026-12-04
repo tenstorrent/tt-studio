@@ -122,6 +122,21 @@ class TestCli(unittest.TestCase):
         self.assertTrue(ns.cleanup_all)
         self.assertTrue(ns.cleanup)
 
+    def test_all_installs_flag_reaches_cleanup_resources(self):
+        with patch.object(_cli_run, "cleanup_resources") as cleanup:
+            result = runner.invoke(M.app, ["--purge-all", "--yes", "--all-installs"])
+        self.assertEqual(result.exit_code, 0)
+        ns = cleanup.call_args[0][0]
+        self.assertTrue(ns.all_installs)
+        self.assertTrue(ns.yes)
+        with patch.object(_cli_run, "cleanup_resources") as cleanup:
+            runner.invoke(M.app, ["--purge-all", "--yes"])
+        self.assertFalse(cleanup.call_args[0][0].all_installs)
+
+    def test_all_installs_is_documented_in_help(self):
+        output = re.sub(r"\x1b\[[0-9;]*m", "", runner.invoke(M.app, ["--help"]).output)
+        self.assertIn("--all-installs", output)
+
     def test_deprecated_cleanup_alias_still_works_and_warns(self):
         with patch.object(_cli_run, "cleanup_resources") as cleanup:
             result = runner.invoke(M.app, ["--cleanup"])
