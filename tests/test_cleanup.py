@@ -692,6 +692,152 @@ class CleanupDockerSurfaceTests(unittest.TestCase):
         cleanup_docker_control.assert_not_called()
 
 
+class HostBundleDeploymentTests(unittest.TestCase):
+    """--stop leaves model deployments running; its Preserved panel has to name
+    every one, including a v6 community bundle that runs on the host (not in
+    docker) and a v5.1 one whose image is not a tt-inference-server image."""
+
+    SERVER = {"id": "a" * 64, "repo_id": "mando2222/vibethinker-3b-blackhole-v51",
+              "name": "tt-model-vibethinker-default", "pid": 4242, "port": 20001}
+
+    def _api_dir(self, tmp, servers):
+        """An inference-api dir whose bare_metal lists `servers` as running."""
+        Path(tmp, "bare_metal.py").write_text(
+            f"def running_servers():\n    return {servers!r}\n")
+        return tmp
+
+    def _docker_ps(self, rows, returncode=0):
+        def fake_run(cmd, **kwargs):
+            return SimpleNamespace(stdout="".join(f"{r}\n" for r in rows),
+                                   stderr="", returncode=returncode)
+        return patch("subprocess.run", side_effect=fake_run)
+
+    def test_host_run_bundle_is_listed_alongside_docker_deployments(self):
+        with tempfile.TemporaryDirectory() as api:
+            self._api_dir(api, [self.SERVER])
+            with patch.object(_cl_rops, "INFERENCE_API_DIR", api), self._docker_ps(
+                    ["tt-inference-server-ab12\tghcr.io/x/tt-inference-server/vllm:1",
+                     "tt_studio_backend\tghcr.io/x/tt-studio/backend:1"]):
+                names = run._deployed_model_names(True)
+        self.assertEqual(sorted(names), sorted([
+            "tt-inference-server-ab12", "mando2222/vibethinker-3b-blackhole-v51"]))
+
+    def test_host_run_bundle_is_found_even_though_docker_lists_nothing(self):
+        with tempfile.TemporaryDirectory() as api:
+            self._api_dir(api, [self.SERVER])
+            with patch.object(_cl_rops, "INFERENCE_API_DIR", api), self._docker_ps([]):
+                self.assertEqual(run._deployed_model_names(True),
+                                 ["mando2222/vibethinker-3b-blackhole-v51"])
+
+    def test_host_run_bundle_is_found_without_docker_access(self):
+        # It needs no docker, so docker being off-limits must not hide it
+        # behind "left running (not checked)".
+        with tempfile.TemporaryDirectory() as api:
+            self._api_dir(api, [self.SERVER])
+            with patch.object(_cl_rops, "INFERENCE_API_DIR", api):
+                self.assertEqual(run._deployed_model_names(False),
+                                 ["mando2222/vibethinker-3b-blackhole-v51"])
+
+    def test_without_docker_access_and_no_host_bundle_the_answer_is_unknown(self):
+        with tempfile.TemporaryDirectory() as api:
+            self._api_dir(api, [])
+            with patch.object(_cl_rops, "INFERENCE_API_DIR", api):
+                self.assertIsNone(run._deployed_model_names(False))
+
+    def test_nothing_running_is_an_empty_list(self):
+        with tempfile.TemporaryDirectory() as api:
+            self._api_dir(api, [])
+            with patch.object(_cl_rops, "INFERENCE_API_DIR", api), self._docker_ps(
+                    ["tt_studio_backend\tghcr.io/x/tt-studio/backend:1"]):
+                self.assertEqual(run._deployed_model_names(True), [])
+
+    def test_a_broken_bare_metal_module_degrades_to_the_docker_answer(self):
+        with tempfile.TemporaryDirectory() as api:
+            Path(api, "bare_metal.py").write_text("raise RuntimeError('boom')\n")
+            with patch.object(_cl_rops, "INFERENCE_API_DIR", api), self._docker_ps(
+                    ["tt-inference-server-ab12\tghcr.io/x/tt-inference-server/vllm:1"]):
+                self.assertEqual(run._deployed_model_names(True),
+                                 ["tt-inference-server-ab12"])
+
+    def test_container_bundle_is_found_by_its_tt_model_label(self):
+        # v5.1 community containers run an image named after the bundle, so the
+        # image globs miss them; tt-model labels every container it starts.
+        with tempfile.TemporaryDirectory() as api:
+            self._api_dir(api, [])
+            with patch.object(_cl_rops, "INFERENCE_API_DIR", api), self._docker_ps(
+                    ["tt-model-foo-default\ttt-model/foo:abc\tfoo",
+                     "tt_studio_backend\tghcr.io/x/tt-studio/backend:1\t"]):
+                self.assertEqual(run._deployed_model_names(True),
+                                 ["tt-model-foo-default"])
+
+    def _summary(self, daemon, names, access=True):
+        rows = {}
+
+        def kept(title, table_rows, footer):
+            rows.update(dict(table_rows))
+            return "panel"
+
+        with patch.object(_cl_orch, "_docker_daemon_status", return_value=daemon), \
+             patch.object(_cl_orch, "_deployed_model_names", return_value=names), \
+             patch.object(_cl_orch, "kept_panel", side_effect=kept), \
+             patch.object(_cl_orch.console, "print"):
+            _cl_orch._print_preserved_summary(access)
+        return rows["Model deployments"]
+
+    def test_summary_counts_a_host_bundle_even_when_docker_is_down(self):
+        text = self._summary("down", ["mando2222/vibethinker-3b-blackhole-v51"])
+        self.assertIn("1 still running", text)
+        self.assertIn("mando2222/vibethinker-3b-blackhole-v51", text)
+
+    def test_summary_still_says_docker_not_running_when_nothing_is_up(self):
+        self.assertIn("Docker not running", self._summary("down", []))
+        self.assertIn("Docker not running", self._summary("missing", []))
+
+    def test_summary_says_none_running_when_docker_is_up_and_nothing_serves(self):
+        self.assertIn("none running", self._summary("ok", []))
+
+    def test_summary_unknown_when_docker_cannot_be_queried(self):
+        self.assertIn("not checked", self._summary("sudo", None, access=False))
+
+    def test_summary_lists_the_count_when_several_run(self):
+        text = self._summary("ok", ["tt-inference-server-ab12", "org/bundle"])
+        self.assertIn("2 still running", text)
+
+
+class BareMetalLivenessTests(unittest.TestCase):
+    """The record is only trusted while its host process is really alive: a stale
+    state file (crash, reused pid) must not be reported as a running model."""
+
+    def _bare_metal(self):
+        import importlib.util
+        path = Path(_cl_rops.INFERENCE_API_DIR) / "bare_metal.py"
+        spec = importlib.util.spec_from_file_location("bare_metal_under_test", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_live_dummy_host_is_listed_and_a_stale_record_is_not(self):
+        import subprocess as sp
+        import sys
+        bare_metal = self._bare_metal()
+        server_id = "f" * 64
+        host = sp.Popen([sys.executable, "-c", "import time; time.sleep(60)", server_id])
+        try:
+            with tempfile.TemporaryDirectory() as state:
+                Path(state, "live.json").write_text(json.dumps(
+                    {"id": server_id, "repo_id": "ns/live", "pid": host.pid, "port": 1}))
+                # Same pid, different id: a reused pid, not this server's host.
+                Path(state, "reused.json").write_text(json.dumps(
+                    {"id": "0" * 64, "repo_id": "ns/reused", "pid": host.pid, "port": 2}))
+                Path(state, "gone.json").write_text(json.dumps(
+                    {"id": "1" * 64, "repo_id": "ns/gone", "pid": 999999999, "port": 3}))
+                listed = [s["repo_id"] for s in bare_metal.running_servers(Path(state))]
+        finally:
+            host.kill()
+            host.wait()
+        self.assertEqual(listed, ["ns/live"])
+
+
 class TermsAcceptanceGateTests(unittest.TestCase):
     def test_accepting_terms_persists_prefs_and_gates_off_first_run(self):
         from tt_setup import config_store

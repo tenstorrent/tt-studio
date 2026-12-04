@@ -57,6 +57,23 @@ def test_running_servers_ignores_a_dead_or_reused_pid(tmp_path):
     assert bare_metal.running_servers(tmp_path) == []
 
 
+def test_alive_means_this_servers_host_is_running_on_linux_and_macos(tmp_path):
+    """Liveness is the host's command line carrying the server id: procfs on Linux,
+    ps where there is none (a macOS dev machine), so records are trusted on both."""
+    host = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "abc123"])
+    try:
+        assert _wait_for(lambda: bare_metal._alive(host.pid, "abc123"))
+        assert not bare_metal._alive(host.pid, "someone-else")
+        (tmp_path / "abc123.json").write_text(json.dumps({"id": "abc123", "pid": host.pid}))
+        assert [s["id"] for s in bare_metal.running_servers(tmp_path)] == ["abc123"]
+    finally:
+        host.kill()
+        host.wait()
+    assert not bare_metal._alive(host.pid, "abc123")
+    assert not bare_metal._alive(None, "abc123")
+    assert not bare_metal._alive("not-a-pid", "abc123")
+
+
 def test_host_relays_to_the_engine_and_records_itself_until_the_engine_exits(tmp_path):
     port = _free_port()
     host = subprocess.Popen([
