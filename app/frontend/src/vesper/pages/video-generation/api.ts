@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import axios from "axios";
-import type { VideoGenPhase } from "../types/chat";
+import type { VideoGenPhase } from "./types";
 
 const BASE_URL = "/models-api/video-generation/";
 
