@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 import React from "react";
-import { Detection, DetectionMetadata } from "../types/objectDetection";
-import { runInference } from "./runInference";
-import { InferenceRequest } from "../types/objectDetection";
+import type { Detection, DetectionMetadata, InferenceRequest } from "./types";
+import { runInference } from "./run-inference";
 
 export const startCapture = (
   videoRef: React.RefObject<HTMLVideoElement | null>,
