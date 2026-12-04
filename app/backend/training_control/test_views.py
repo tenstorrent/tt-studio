@@ -503,6 +503,22 @@ class TestTrainingJobDelete:
             views._tombstone_job(f"job-{i}", max_entries=3)
         assert views._read_tombstoned_jobs() == {"job-2", "job-3", "job-4"}
 
+    def test_concurrent_tombstones_are_not_lost(self, monkeypatch, serving_setup, tmp_path):
+        import threading
+
+        views = serving_setup
+        monkeypatch.setattr(views.backend_config, "persistent_storage_volume", str(tmp_path))
+        threads = [
+            threading.Thread(target=views._tombstone_job, args=(f"job-{i}",))
+            for i in range(20)
+        ]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        assert views._read_tombstoned_jobs() == {f"job-{i}" for i in range(20)}
+
+
 class TestCustomDatasetsDir:
     def test_creates_training_volume_with_sticky_world_writable_mode(
         self, tmp_path, monkeypatch, views_module

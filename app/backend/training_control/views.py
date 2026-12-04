@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
+import contextlib
+import fcntl
 import glob
 import json
 import os
@@ -244,10 +246,26 @@ def _read_tombstoned_jobs():
     return set()
 
 
+@contextlib.contextmanager
+def _tombstone_lock(dir_name):
+    """Serialize tombstone read-modify-write across threads and worker processes."""
+    os.makedirs(dir_name, exist_ok=True)
+    with open(os.path.join(dir_name, TOMBSTONED_JOBS_FILENAME + ".lock"), "a") as lock_f:
+        fcntl.flock(lock_f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_f, fcntl.LOCK_UN)
+
+
 def _tombstone_job(job_id, max_entries=MAX_TOMBSTONED_JOBS):
+    with _tombstone_lock(os.path.dirname(_tombstone_file_path())):
+        _tombstone_job_locked(job_id, max_entries)
+
+
+def _tombstone_job_locked(job_id, max_entries):
     path = _tombstone_file_path()
     dir_name = os.path.dirname(path)
-    os.makedirs(dir_name, exist_ok=True)
 
     current_jobs = []
     if os.path.exists(path):
