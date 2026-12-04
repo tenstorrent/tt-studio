@@ -653,6 +653,25 @@ class HealthRouteProbeTests(unittest.TestCase):
         self.assertEqual(get.call_count, 2)
         self.assertNotIn("p12", self.docker_utils._community_health_routes)
 
+    def test_the_probe_urls_are_the_containers_own(self):
+        with patch("docker_control.docker_utils.requests.get") as get:
+            get.return_value.json.return_value = {}
+            get.return_value.status_code = 404
+            self.docker_utils._community_health_route("p13", "app:7000")
+        self.assertEqual(
+            [c.args[0] for c in get.call_args_list],
+            ["http://app:7000/openapi.json", "http://app:7000/health",
+             "http://app:7000/v1/health", "http://app:7000/healthz"],
+        )
+
+    def test_an_address_that_is_not_host_and_port_is_never_requested(self):
+        for base in ("evil.example/x?y=", "app:7000@other:80", "app", "app:0", "app:65536"):
+            with patch("docker_control.docker_utils.requests.get") as get:
+                route = self.docker_utils._community_health_route("p14", base)
+            self.assertEqual(route, "/health")
+            get.assert_not_called()
+            self.assertNotIn("p14", self.docker_utils._community_health_routes)
+
 
 class ExternalContainerHealthUrlTests(IsolatedStoreTestCase):
     """The route the probe finds is the one Studio's health check then calls."""
