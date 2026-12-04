@@ -152,7 +152,9 @@ def cleanup_resources(args):
 
     # Weights TT Studio downloaded into the host HuggingFace cache (--host-hf-cache).
     # Scoped to catalog models so we don't touch the user's other cached models.
-    hf_models = _hf_cache_model_dirs()
+    # --keep-hf-cache leaves them alone (and out of the reclaim total).
+    keep_hf_cache = bool(getattr(args, "keep_hf_cache", False))
+    hf_models = [] if keep_hf_cache else _hf_cache_model_dirs()
     hf_bytes = sum(size for _, _, size in hf_models)
 
     total_bytes = host_bytes + sum(docker_sizes.values()) + hf_bytes
@@ -215,6 +217,8 @@ def cleanup_resources(args):
         for repo_id, _path, size in hf_models:
             hf.add_row("🤗", repo_id, _format_bytes(size) if size > 0 else "—", "downloaded model weights")
         console.print(hf)
+    elif keep_hf_cache:
+        console.print("  [muted]kept (--keep-hf-cache)[/muted]")
     else:
         console.print("  [muted]none found[/muted]")
 

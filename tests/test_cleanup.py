@@ -216,6 +216,46 @@ class CleanupAllTests(unittest.TestCase):
             self.assertTrue(sentinel.exists())
             self.assertTrue(sentinel.read_text().isdigit())
 
+    def test_purge_all_keep_hf_cache_leaves_weights_and_wipes_the_rest(self):
+        # --purge-all --keep-hf-cache must not even look at the HF cache, so a
+        # user's downloaded weights survive a full reset of everything else.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            persistent = root / "tt_studio_persistent_volume"
+            persistent.mkdir()
+            env_file = root / ".env"
+            env_file.write_text("HF_TOKEN=hf_test\n")
+            hf_model = root / "hf" / "models--org--model"
+            hf_model.mkdir(parents=True)
+            (hf_model / "weights.bin").write_text("w")
+            sentinel = root / "app" / "frontend" / "public" / ".cleanup-pending"
+
+            with contextlib.ExitStack() as stack:
+                for patcher in self._patch_cleanup_paths(root, sentinel):
+                    stack.enter_context(patcher)
+                stack.enter_context(patch.object(_cl_orch,
+                    "get_env_var", side_effect=lambda name, default="": default))
+                stack.enter_context(patch.object(_cl_orch, "check_docker_access", return_value=True))
+                stack.enter_context(patch.object(_cl_orch, "_docker_reclaimable_bytes", return_value={
+                    "images": 0, "model_volumes": 0, "app_volumes": 0, "anon_volumes": 0}))
+                stack.enter_context(patch.object(_cl_orch, "_cleanup_runtime"))
+                stack.enter_context(patch.object(_cl_orch, "_remove_local_tt_studio_images", return_value=0))
+                stack.enter_context(patch.object(_cl_orch, "_remove_tt_studio_model_volumes", return_value=0))
+                stack.enter_context(patch.object(_cl_orch, "_remove_marketplace_app_volumes", return_value=0))
+                stack.enter_context(patch.object(_cl_orch, "_prune_anonymous_volumes", return_value=0))
+                listed = stack.enter_context(patch.object(
+                    _cl_orch, "_hf_cache_model_dirs",
+                    return_value=[("org/model", str(hf_model), 1)]))
+                args = SimpleNamespace(cleanup_all=True, yes=True, no_sudo=True, dev=False,
+                                       keep_hf_cache=True)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    run.cleanup_resources(args)
+
+            listed.assert_not_called()
+            self.assertTrue(hf_model.exists())
+            self.assertFalse(persistent.exists())
+            self.assertFalse(env_file.exists())
+
     def test_plain_stop_preserves_welcome_setup_state(self):
         # A plain --stop must leave user_config.env byte-identical — secrets AND
         # the SETUP_COMPLETE flag — so the Welcome wizard doesn't re-run on the
