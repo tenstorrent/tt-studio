@@ -250,7 +250,7 @@ test.describe("register model page", () => {
             },
     });
     await page.goto("/register-model");
-    expect(mock.discoveries()).toBe(1);
+    await expect.poll(() => mock.discoveries()).toBe(1);
 
     await toggle(page, "Select all");
     await registerButton(page).click();
