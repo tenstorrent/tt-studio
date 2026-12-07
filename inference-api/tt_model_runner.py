@@ -1186,19 +1186,33 @@ def _serve_thin(args: argparse.Namespace, manifest, installed: bool) -> int:
             "--repo-id", args.repo_id, "--name", name, "--port", str(port),
             "--engine-port", str(engine_port),
             "--devices", ",".join(str(d) for d in device_ids),
+            "--job-id", args.job_id or "", "--await-commit",
             "--", _TT_MODEL, "--verbose", "serve", args.repo_id,
             "--local-only", "--no-update-check", "--port", str(engine_port),
             "--host", "127.0.0.1",  # passed through to run.sh: only the relay is exposed
         ],
-        stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=subprocess.STDOUT,
+        # The host's engine starts on our word (below), so a deploy cancelled while
+        # the host is coming up, which kills this process, leaves neither behind.
+        stdin=subprocess.PIPE, stdout=sys.stderr, stderr=subprocess.STDOUT,
         env={**os.environ, "TT_VISIBLE_DEVICES": ",".join(str(d) for d in device_ids)},
         start_new_session=True,  # outlives inference-api, as a container does
     )
     deadline = time.monotonic() + _THIN_START_TIMEOUT_SECONDS
-    while not any(s["id"] == server_id for s in bare_metal.running_servers()):
-        if host.poll() is not None or time.monotonic() > deadline:
-            raise RuntimeError(f"{name} did not start; its output is in the deployment log")
-        time.sleep(0.2)
+    try:
+        while not any(s["id"] == server_id for s in bare_metal.running_servers()):
+            if host.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError(f"{name} did not start; its output is in the deployment log")
+            time.sleep(0.2)
+        try:
+            host.stdin.write(bare_metal.COMMIT)
+            host.stdin.flush()
+        except OSError:  # the host was stopped between listing itself and this
+            raise RuntimeError(
+                f"{name} stopped before it could start; its output is in the deployment log"
+            )
+    finally:
+        with contextlib.suppress(OSError):
+            host.stdin.close()  # uncommitted, this is the host's cue to stand down
     started = dict(container_name=name, container_id=server_id, port=port,
                    profile=THIN_PROFILE, device_ids=device_ids)
     emit("started", image=None, bare_metal=True, **started)
@@ -1334,6 +1348,9 @@ def build_parser() -> argparse.ArgumentParser:
     # Comma-separated chip indices, as tt-model's own --device-id takes them. Omitted
     # means "pick the lowest free chips", which is tt_kernel's default behaviour.
     serve.add_argument("--device-id", dest="device_id")
+    # The deploy job this serve belongs to: recorded on a v6 bundle's host so that
+    # cancelling the job can find the server it started.
+    serve.add_argument("--job-id", dest="job_id", type=_matching(_NAME, "job id"))
     serve.add_argument("--no-weights", action="store_true")
     serve.add_argument("--wait-ready", action="store_true")
     serve.add_argument("--ready-timeout", type=int, default=1800)

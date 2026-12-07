@@ -18,6 +18,7 @@ import dataclasses
 import logging
 from typing import List, Optional
 
+import requests
 from rest_framework import status
 from rest_framework.response import Response
 
@@ -32,8 +33,14 @@ from docker_control.deploy_guards import (
     deploy_in_flight_refusal,
     hugging_face_access_refusal,
 )
+from docker_control.docker_utils import unowned_host_servers
 from docker_control.launchers.base import StartRequest
-from docker_control.tt_model_client import fetch_bundle, get_community_impl
+from docker_control.tt_model_client import (
+    bare_metal_servers,
+    fetch_bundle,
+    get_community_impl,
+    stop_host_server,
+)
 from shared_config.community_model_config import (
     build_community_model_impl,
     is_verified_bundle,
@@ -132,6 +139,9 @@ def deploy_community_model(request) -> Response:
             {"status": "error", "error_type": "allocation_failed", "message": str(e)},
             status=status.HTTP_409_CONFLICT,
         )
+    refusal = _stop_unowned_servers(impl, device_ids)
+    if refusal:
+        return Response(refusal[0], status=refusal[1])
     service_port, refusal = claim_service_port(impl.model_name)
     if refusal:
         return Response(refusal[0], status=refusal[1])
@@ -174,6 +184,43 @@ def deploy_community_model(request) -> Response:
         },
         status=status.HTTP_201_CREATED,
     )
+
+
+def _stop_unowned_servers(impl, device_ids):
+    """Stop the host servers in this deploy's way that no deployment record accounts for.
+
+    One left running by a cancelled or lost deploy holds chips that Studio reports
+    free, so the allocator hands them out again and the deploy then fails on them (or
+    on the bundle already running). Only a server of the same bundle, or one sharing a
+    chip with the slots just reserved, is in the way; a record's own server is never
+    touched. Returns an error response when one will not stop.
+    """
+    try:
+        servers = unowned_host_servers(bare_metal_servers())
+    except requests.RequestException:
+        return None  # inference-api would refuse the deploy itself if it were down
+    wanted = set(device_ids or [])
+    for server in servers:
+        if server["repo_id"] != impl.repo_id and not wanted & set(server.get("devices") or []):
+            continue
+        logger.warning(
+            f"Stopping {server['name']} ({server['repo_id']}) before deploying {impl.repo_id}: "
+            f"no deployment record accounts for it, and it holds chips {server.get('devices')}"
+        )
+        error = stop_host_server(server)
+        if error:
+            return (
+                {
+                    "status": "error",
+                    "error_type": "orphaned_server",
+                    "message": (
+                        f"{server['name']} was left running by an earlier deploy and could "
+                        f"not be stopped: {error}"
+                    ),
+                },
+                status.HTTP_409_CONFLICT,
+            )
+    return None
 
 
 def _requested_device_ids(raw) -> List[int]:

@@ -163,13 +163,13 @@ const processContent = (content: string): ProcessedContent => {
     .replace(/<think>.*$/is, "")
     .replace(/<\/think>/gi, "")
     .replace(/\/think/gi, "")
-    .replace(/[<>]/g, "")
-    .replace(/&(lt|gt);/g, "")
     .replace(/^\s*t\s*$/gm, "")
     .replace(LEAKED_TOOL_CALL_RE, "")
     .replace(/\{\s*"name"\s*:\s*"[^"]*(?:tavily|search)[^"]*"[\s\S]*$/i, "")
-    .replace(/\btool_calls?\b.*/gi, "")
-    .replace(/^\s*tool_cal?\s*$/gim, "")
+    // A leaked <tool_call> tag goes whole, brackets included. Angle brackets
+    // are otherwise reply text (a <= b, List<String>) and are left alone.
+    .replace(/(?:<\/?)?\btool_calls?\b.*/gi, "")
+    .replace(/^\s*(?:<\/?)?tool_cal?\s*$/gim, "")
     .replace(/Source:\s*\[[^\]]*\]\([^)]+\)\s*/g, "")
     .trim();
 

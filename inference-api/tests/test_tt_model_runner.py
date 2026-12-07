@@ -445,6 +445,23 @@ class TestEnsureInstalled:
             runner._ensure_installed("ns/m", fresh, False, no_weights=False)
 
 
+class _Pipe:
+    """The launcher's end of a host's stdin, recording what is written to it."""
+
+    def __init__(self, order=None):
+        self.data, self._order = b"", order if order is not None else []
+
+    def write(self, data):
+        self.data += data
+        self._order.append("wrote")
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self._order.append("closed")
+
+
 class TestThinBundles:
     """A v6 bundle is described, served and stopped through the same commands."""
 
@@ -493,7 +510,8 @@ class TestThinBundles:
 
         class Host:
             def __init__(self, argv, **kw):
-                launched.update(argv=argv, env=kw["env"])
+                launched.update(argv=argv, env=kw["env"], kw=kw)
+                self.stdin = _Pipe()
 
             def poll(self):
                 return None
@@ -502,7 +520,8 @@ class TestThinBundles:
         monkeypatch.setattr(runner.bare_metal, "running_servers",
                             lambda: [{"id": launched["argv"][launched["argv"].index("--id") + 1]}])
         args = types.SimpleNamespace(repo_id="ns/m", profile=None, port=20001,
-                                     device_id="0,1,2,3", no_weights=False, wait_ready=False)
+                                     device_id="0,1,2,3", no_weights=False, wait_ready=False,
+                                     job_id="job1")
 
         assert runner._serve_thin(args, self._manifest(), installed=False) == 0
         assert ran == [("pull", "ns/m")]
@@ -513,9 +532,69 @@ class TestThinBundles:
         assert "--local-only" in argv
         assert argv[argv.index("--host") + 1] == "127.0.0.1"
         assert launched["env"]["TT_VISIBLE_DEVICES"] == "0,1,2,3"
+        # Started under its launcher's control, so a cancelled deploy cannot leave an engine.
+        assert argv[argv.index("--job-id") + 1] == "job1"
+        assert "--await-commit" in argv
+        assert launched["kw"]["stdin"] == runner.subprocess.PIPE
         started, result = dict(events)["started"], dict(events)["result"]
         assert started["bare_metal"] and started["container_name"] == "tt-model-qwen-regen-default"
         assert result["container_id"] == started["container_id"]
+
+    def _serve(self, monkeypatch, fake_tt_kernel, *, lists_itself, start_timeout=30):
+        """_serve_thin against a fake host; returns what the launcher did, in order."""
+        monkeypatch.setenv("HF_HOME", "/hf")
+        sys.modules["tt_kernel"].container.hf_home = lambda: Path("/hf")
+        monkeypatch.setattr(runner, "_require_ready_host", lambda **kw: None)
+        monkeypatch.setattr(runner, "_thin_server_pid", lambda repo_id: None)
+        monkeypatch.setattr(runner, "_download_progress", lambda *a: contextlib.nullcontext())
+        monkeypatch.setattr(runner, "_tt_model", lambda *argv: "")
+        monkeypatch.setattr(runner, "_THIN_START_TIMEOUT_SECONDS", start_timeout)
+        monkeypatch.setattr(runner.time, "sleep", lambda s: None)
+        order, started = [], {}
+        pipe = _Pipe(order)
+
+        def popen(argv, **kw):
+            started["id"] = argv[argv.index("--id") + 1]
+            order.append("started")
+            return types.SimpleNamespace(stdin=pipe, poll=lambda: None)
+
+        def running():
+            order.append("polled")
+            return [{"id": started["id"]}] if lists_itself else []
+
+        monkeypatch.setattr(runner.subprocess, "Popen", popen)
+        monkeypatch.setattr(runner.bare_metal, "running_servers", running)
+        args = types.SimpleNamespace(repo_id="ns/m", profile=None, port=20001,
+                                     device_id="0,1,2,3", no_weights=False, wait_ready=False,
+                                     job_id="job1")
+        return args, order, pipe
+
+    def test_the_engine_is_committed_only_once_the_host_is_listed(self, fake_tt_kernel,
+                                                                  monkeypatch, events):
+        args, order, pipe = self._serve(monkeypatch, fake_tt_kernel, lists_itself=True)
+        assert runner._serve_thin(args, self._manifest(), installed=True) == 0
+        assert order == ["started", "polled", "wrote", "closed"]
+        assert pipe.data == runner.bare_metal.COMMIT
+
+    def test_a_host_that_never_lists_itself_is_never_committed(self, fake_tt_kernel,
+                                                               monkeypatch, events):
+        args, order, pipe = self._serve(monkeypatch, fake_tt_kernel, lists_itself=False,
+                                        start_timeout=-1)
+        with pytest.raises(RuntimeError, match="did not start"):
+            runner._serve_thin(args, self._manifest(), installed=True)
+        assert pipe.data == b""
+        assert order[-1] == "closed"  # the host sees its launcher go and stands down
+
+    def test_a_host_gone_before_it_can_be_committed_is_a_failed_start(self, fake_tt_kernel,
+                                                                     monkeypatch, events):
+        args, _, pipe = self._serve(monkeypatch, fake_tt_kernel, lists_itself=True)
+
+        def gone(data):
+            raise BrokenPipeError()
+
+        pipe.write = gone
+        with pytest.raises(RuntimeError, match="stopped before it could start"):
+            runner._serve_thin(args, self._manifest(), installed=True)
 
     def _stop(self, monkeypatch, listings, pid=None):
         listings = iter(listings)
