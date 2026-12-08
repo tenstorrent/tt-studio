@@ -302,3 +302,37 @@ class DeviceResetView(APIView):
                 "message": str(e),
                 "attempts_used": 0,
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+class NewsFeedView(APIView):
+    """
+    GET /board-api/news/
+
+    What's new in the Tenstorrent ecosystem (tt-awesome's feed), as plain text:
+    ``{items, updated, stale, source, current_version, refreshing}``. Answers
+    from memory or the disk copy without waiting on the network; a stale copy
+    is refreshed in the background (``refreshing: true`` until it lands), and
+    ``?refresh=1`` asks for a refresh now (rate-limited). A feed that can't be
+    reached falls back to the last good copy (``stale: true``); with no copy at
+    all the items are empty and ``error`` says why. Never a 500: the page is
+    informational.
+    """
+
+    def get(self, request, *args, **kwargs):
+        from .news import get_news
+
+        try:
+            force = request.query_params.get("refresh") in ("1", "true")
+            return Response(get_news(force=force), status=status.HTTP_200_OK)
+        except Exception as e:
+            logger.error(f"Error building the news feed: {e}")
+            return Response(
+                {
+                    "items": [],
+                    "updated": None,
+                    "stale": False,
+                    "source": None,
+                    "refreshing": False,
+                    "error": "The news feed is unavailable right now.",
+                },
+                status=status.HTTP_200_OK,
+            )
