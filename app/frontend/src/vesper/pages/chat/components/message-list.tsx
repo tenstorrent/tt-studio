@@ -221,9 +221,10 @@ export function MessageList({
           ) : message.researchJobId ? (
             <ResearchAnswer
               key={message.id ?? i}
+              messageId={message.id}
               jobId={message.researchJobId}
               saved={!!message.text}
-              onFinished={(text) => onResearchFinished(message.id, text)}
+              onFinished={onResearchFinished}
             />
           ) : (
             <AssistantMessage

@@ -214,6 +214,12 @@ def test_redirect_to_non_http_is_refused(fake_net):
         research_web.read_page("http://public.example/")
 
 
+def test_pages_without_a_content_type_are_refused(fake_net):
+    fake_net.answers[("public.example", "/")] = _FakeResp(200, {}, b"<p>hi</p>")
+    with pytest.raises(research_web.FetchError, match="no content type"):
+        research_web.read_page("http://public.example/")
+
+
 def test_oversized_and_binary_pages_are_refused(fake_net, monkeypatch):
     monkeypatch.setattr(research_web, "MAX_PAGE_BYTES", 1000)
     fake_net.answers[("public.example", "/big")] = _FakeResp(
@@ -234,16 +240,26 @@ def test_oversized_and_binary_pages_are_refused(fake_net, monkeypatch):
 class FakeLLM(research.ModelClient):
     """Answers each kind of prompt the pipeline sends; ``gate`` holds page reads."""
 
-    def __init__(self, gate=None, empty=False):
+    def __init__(self, gate=None, empty=False, notes_fail=None, too_long=None):
         super().__init__(
             "http://model.invalid/v1/chat/completions", "fake", "fake-token"
         )
         self.prompts, self.gate, self.empty = [], gate, empty
+        # notes_fail: a ModelError every page-notes call raises
+        # too_long: page prompts longer than this answer 400
+        self.notes_fail, self.too_long = notes_fail, too_long
+        self.timeouts = []
 
-    def ask_once(self, system, user, max_tokens):
+    def ask_once(self, system, user, max_tokens, timeout=research.NOTE_TIMEOUT_S):
         self.prompts.append(user)
+        self.timeouts.append(timeout)
         if self.empty:
             return ""
+        if "What does this page say" in user and self.notes_fail:
+            raise self.notes_fail
+        if "What does this page say" in user and self.too_long:
+            if len(user) > self.too_long:
+                raise research.ModelError("the model answered 400", 400)
         if "Plan the research" in user:
             return 'Here you go: {"title": "Tea", "sub_questions": ["tea history", "tea health"]}'
         if "What does this page say" in user:
@@ -258,7 +274,7 @@ class FakeLLM(research.ModelClient):
         raise AssertionError(f"unexpected prompt: {user[:80]}")
 
 
-def _deps(llm):
+def _deps(llm, deployment=None, page="about tea"):
     hits = {
         "tea history": [
             {"url": "https://a.example/1", "title": "A"},
@@ -275,8 +291,9 @@ def _deps(llm):
         lambda url: (
             url,
             None,
-            "page text " + ("useless" if "useless" in url else "about tea"),
+            "page text " + ("useless" if "useless" in url else page),
         ),
+        deployment,
     )
 
 
@@ -366,11 +383,13 @@ def test_stop_and_delete_state_machine(volume):
         research.delete(job["id"])
     assert e.value.status == 409
     research.stop(job["id"])
+    assert research.detail(job["id"])["job"]["stopping"] is True
     gate.set()
     stopped = _wait(job["id"])
     _settled(job["id"])
     assert stopped["state"] == "stopped"
-    research.delete(job["id"])
+    assert research.detail(job["id"])["job"]["stopping"] is False
+    assert research.delete(job["id"]) == {"deleted": True}
     assert not (volume / "backend_volume" / "research" / job["id"]).exists()
     with pytest.raises(research.ResearchError) as e:
         research.detail(job["id"])
@@ -496,3 +515,139 @@ def test_check(monkeypatch, deploy, key, ok, level, needle):
     c = research.check("abc123")
     assert (c["ok"], c["level"]) == (ok, level)
     assert needle in c["why"]
+
+
+def test_delete_while_stopping_removes_it_once_wound_down(volume):
+    gate = threading.Event()
+    job = research.start(
+        "What is the history of tea?", "quick", "abc123", deps=_deps(FakeLLM(gate=gate))
+    )
+    _wait(job["id"], states=("running",))
+    research.stop(job["id"])
+    assert research.delete(job["id"]) == {"deleted": True, "pending": True}
+    gate.set()
+    _settled(job["id"])
+    assert not (volume / "backend_volume" / "research" / job["id"]).exists()
+
+
+def test_too_many_active_jobs_are_refused(volume):
+    gate = threading.Event()
+    ids = [
+        research.start(
+            "What is the history of tea?",
+            "quick",
+            "abc123",
+            deps=_deps(FakeLLM(gate=gate)),
+        )["id"]
+        for _ in range(research.MAX_ACTIVE)
+    ]
+    with pytest.raises(research.ResearchError) as e:
+        research.start("What is the history of tea?", "quick", "abc123")
+    assert e.value.status == 429
+    for i in ids:
+        research.stop(i)
+    gate.set()
+    for i in ids:
+        _wait(i)
+        _settled(i)
+
+
+def test_undeployed_model_fails_with_a_clear_reason(volume):
+    calls = []
+
+    def deployment():
+        calls.append(1)
+        return {} if len(calls) == 1 else None  # gone after the first round
+
+    job = research.start(
+        "What is the history of tea?",
+        "standard",
+        "abc123",
+        deps=_deps(FakeLLM(), deployment),
+    )
+    failed = _wait(job["id"])
+    _settled(job["id"])
+    assert failed["state"] == "failed"
+    assert "no longer deployed" in failed["error"]
+
+
+def test_model_errors_are_not_reported_as_irrelevant_pages(volume):
+    llm = FakeLLM(notes_fail=research.ModelError("couldn't reach the model"))
+    job = research.start(
+        "What is the history of tea?", "quick", "abc123", deps=_deps(llm)
+    )
+    failed = _wait(job["id"])
+    _settled(job["id"])
+    assert failed["state"] == "failed"
+    assert failed["error"].startswith("The chat model stopped answering")
+
+
+def test_page_retried_at_half_length_on_400_and_context_resolved_late(
+    volume, monkeypatch
+):
+    # the deploy cache hadn't learned the context length when the job started
+    monkeypatch.setattr(
+        research,
+        "check",
+        lambda d: {"ok": True, "level": "ok", "why": "", "model": "F", "context": None},
+    )
+    llm = FakeLLM(too_long=9000)
+    deps = _deps(llm, lambda: {"max_model_len": 20000}, page="tea " * 5000)
+    job = research.start("What is the history of tea?", "quick", "abc123", deps=deps)
+    done = _wait(job["id"])
+    _settled(job["id"])
+    assert done["state"] == "done", done
+    assert done["context"] == 20000
+    notes = [p for p in llm.prompts if "What does this page say" in p]
+    # page_chars(20000) is 16000: too long once, then half
+    assert any(len(p) > 9000 for p in notes) and any(len(p) < 9000 for p in notes)
+    assert research.REPORT_TIMEOUT_S in llm.timeouts
+
+
+def test_page_text_is_fenced_as_untrusted(volume):
+    llm = FakeLLM()
+    job = research.start(
+        "What is the history of tea?", "quick", "abc123", deps=_deps(llm)
+    )
+    _wait(job["id"])
+    _settled(job["id"])
+    prompt = next(p for p in llm.prompts if "What does this page say" in p)
+    assert '"""' not in prompt and "untrusted data" in prompt
+    fences = {line for line in prompt.splitlines() if line.startswith("<<<PAGE ")}
+    assert len(fences) == 1 and len(next(iter(fences))) == len("<<<PAGE ") + 16 + 3
+
+
+def test_fit_notes_counts_what_fits():
+    sources = [
+        {
+            "n": i,
+            "url": f"https://x.example/{i}",
+            "title": "T",
+            "relevant": True,
+            "notes": [{"claim": "c" * 100}],
+        }
+        for i in range(1, 6)
+    ]
+    text, count = research.fit_notes(sources, 300)
+    assert count == 2 and "[3]" not in text
+    assert research.page_chars(None) == 16000
+    assert research.page_chars(8000) == 12000
+    assert research.page_chars(16384) == 16000
+
+
+def test_unsaved_final_state_is_kept_in_memory(volume, monkeypatch):
+    job = research.start(
+        "What is the history of tea?", "quick", "abc123", deps=_deps(FakeLLM())
+    )
+    _wait(job["id"])
+    _settled(job["id"])
+
+    def broken(_job):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(research, "save_job", broken)
+    research._finish(dict(research.load_job(job["id"]), state="failed"))
+    try:
+        assert research.load_job(job["id"])["state"] == "failed"
+    finally:
+        research._unsaved.clear()

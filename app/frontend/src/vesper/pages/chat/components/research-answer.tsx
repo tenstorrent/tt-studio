@@ -5,7 +5,7 @@ import { memo, useEffect, useMemo, useState } from "react";
 import type { Components } from "react-markdown";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@tenstorrent/vesper/button";
-import { Search } from "@tenstorrent/vesper/icons";
+import { CaretDown, CaretRight, Search } from "@tenstorrent/vesper/icons";
 import { addToast } from "@tenstorrent/vesper/toast";
 import { Typography } from "@tenstorrent/vesper/typography";
 import { MatrixLoader } from "@/src/vesper/components/matrix-loader";
@@ -27,10 +27,15 @@ const linkClass =
 
 /**
  * The report's Markdown, safely: a citation opens the sources list and
- * scrolls to its source; other links must be http(s) and open in a new tab;
+ * scrolls to its source; other links are clickable only when they point at
+ * one of the job's sources (anything else the model wrote is plain text);
  * images from the model or the web are never loaded.
  */
-function reportLinks(jobId: string, reveal: () => void): Components {
+function reportLinks(
+  jobId: string,
+  reveal: () => void,
+  sourceUrls: Set<string>
+): Components {
   return {
     a: ({ href, children }) => {
       if (href?.startsWith("#src-")) {
@@ -53,7 +58,7 @@ function reportLinks(jobId: string, reveal: () => void): Components {
           </a>
         );
       }
-      const safe = safeHref(href);
+      const safe = safeHref(href, sourceUrls);
       return safe ? (
         <a
           href={safe}
@@ -77,14 +82,16 @@ function reportLinks(jobId: string, reveal: () => void): Components {
  * once, so later chat turns can refer to it.
  */
 export const ResearchAnswer = memo(function ResearchAnswer({
+  messageId,
   jobId,
   saved,
   onFinished,
 }: {
+  messageId: string;
   jobId: string;
   /** Whether the summary is already in the conversation. */
   saved: boolean;
-  onFinished(text: string): void;
+  onFinished(messageId: string, text: string): void;
 }) {
   const queryClient = useQueryClient();
   const { data: d, error } = useResearchJob(jobId);
@@ -93,19 +100,31 @@ export const ResearchAnswer = memo(function ResearchAnswer({
 
   useEffect(() => {
     if (!d || saved || isLive(d.job.state)) return;
-    if (d.job.state === "done") onFinished(reportForChat(d));
+    if (d.job.state === "done") onFinished(messageId, reportForChat(d));
     else if (d.job.state === "failed")
-      onFinished(`Deep research didn't finish: ${d.job.error ?? "error"}`);
-    else onFinished("Deep research was stopped.");
-  }, [d, saved, onFinished]);
+      onFinished(
+        messageId,
+        `Deep research didn't finish: ${d.job.error ?? "error"}`
+      );
+    else onFinished(messageId, "Deep research was stopped.");
+  }, [d, saved, onFinished, messageId]);
 
   const report = useMemo(
     () => (d?.report ? linkCitations(withoutSourcesList(d.report)) : null),
     [d?.report]
   );
+  const sourceUrls = useMemo(
+    () =>
+      new Set(
+        (d?.sources ?? [])
+          .map((s) => safeHref(s.url))
+          .filter((u): u is string => !!u)
+      ),
+    [d?.sources]
+  );
   const links = useMemo(
-    () => reportLinks(jobId, () => setShowSources(true)),
-    [jobId]
+    () => reportLinks(jobId, () => setShowSources(true), sourceUrls),
+    [jobId, sourceUrls]
   );
   const cited = d?.sources.filter((s) => s.relevant) ?? [];
   const depth = RESEARCH_DEPTHS.find((x) => x.id === d?.job.depth)?.label;
@@ -160,8 +179,10 @@ export const ResearchAnswer = memo(function ResearchAnswer({
             variant="copy-sm"
             className="flex-1 min-w-0 truncate text-vesper-text-secondary"
           >
-            {d?.job.step ||
-              (d?.job.state === "queued" ? "Waiting its turn" : "Starting")}
+            {d?.job.stopping
+              ? "Stopping"
+              : d?.job.step ||
+                (d?.job.state === "queued" ? "Waiting its turn" : "Starting")}
             …
           </Typography>
           {d && (
@@ -172,8 +193,13 @@ export const ResearchAnswer = memo(function ResearchAnswer({
               {d.counts.read} read · {d.counts.relevant} useful
             </Typography>
           )}
-          <Button size="xs" variant="tertiary" onClick={() => void stop()}>
-            Stop
+          <Button
+            size="xs"
+            variant="tertiary"
+            disabled={!!d?.job.stopping}
+            onClick={() => void stop()}
+          >
+            {d?.job.stopping ? "Stopping…" : "Stop"}
           </Button>
         </div>
       )}
@@ -210,9 +236,14 @@ export const ResearchAnswer = memo(function ResearchAnswer({
             <Typography
               as="span"
               variant="label-sm-bold"
-              className="text-vesper-text-secondary"
+              className="flex items-center gap-vesper-1 text-vesper-text-secondary"
             >
-              {showSources ? "▾" : "▸"} {cited.length} source
+              {showSources ? (
+                <CaretDown width={14} height={14} />
+              ) : (
+                <CaretRight width={14} height={14} />
+              )}
+              {cited.length} source
               {cited.length === 1 ? "" : "s"}
             </Typography>
           </button>

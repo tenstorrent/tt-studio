@@ -122,6 +122,10 @@ export function useChat({
       files: FileData[]
     ) => {
       if (!modelId) return;
+      // a research answer still in progress has nothing to say yet
+      const context = history.filter(
+        (m) => !(m.researchJobId && !m.text?.trim())
+      );
       const controller = new AbortController();
       controllerRef.current = controller;
       const request: InferenceRequest = {
@@ -143,7 +147,7 @@ export function useChat({
         await runInference(
           request,
           ragDatasource,
-          history,
+          context,
           (next) => updateMessages(target.id, next),
           setStreaming,
           settings.searchAgent,
@@ -228,7 +232,8 @@ export function useChat({
         sender: "user",
         text: text.trim(),
         files,
-        ragDatasource,
+        // deep research works from the web only
+        ragDatasource: settings.deepResearch ? undefined : ragDatasource,
       };
       const history = [...(thread.messages ?? []), userMessage];
       setThreads((prev) =>
@@ -267,8 +272,16 @@ export function useChat({
     if (!lastUser || streaming) return;
     const history = messages.slice(0, messages.lastIndexOf(lastUser) + 1);
     updateMessages(thread.id, history);
-    await infer(thread, history, lastUser.text, lastUser.files ?? []);
-  }, [thread, streaming, updateMessages, infer]);
+    if (settings.deepResearch) await research(thread, lastUser.text);
+    else await infer(thread, history, lastUser.text, lastUser.files ?? []);
+  }, [
+    thread,
+    streaming,
+    updateMessages,
+    infer,
+    research,
+    settings.deepResearch,
+  ]);
 
   const stop = useCallback(() => {
     controllerRef.current?.abort();

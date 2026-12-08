@@ -154,6 +154,7 @@ export default function ChatPage() {
             )}
             <KnowledgeBasePicker
               className="w-56"
+              disabled={settings.deepResearch}
               value={ragDatasource}
               onChange={setRagDatasource}
             />
@@ -190,6 +191,7 @@ export default function ChatPage() {
           streaming={chat.streaming}
           allowImages={allowImages}
           sttModelId={sttModels.models[0]?.id ?? null}
+          researchMode={settings.deepResearch}
           onSend={(text, files) => void chat.send(text, files)}
           onStop={chat.stop}
         />

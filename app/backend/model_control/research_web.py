@@ -152,12 +152,15 @@ def _open(scheme: str, host: str, port: int, path: str):
                 "Host": host_header,
                 "User-Agent": USER_AGENT,
                 "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1",
+                # the size cap counts what arrives; no compressed bombs
+                "Accept-Encoding": "identity",
             },
             redirect=False,
             preload_content=False,
             assert_same_host=False,
         )
     except urllib3.exceptions.HTTPError as e:
+        pool.close()
         raise FetchError(f"couldn't reach {host}") from e
 
 
@@ -182,8 +185,8 @@ def fetch(url: str, max_bytes: int = MAX_PAGE_BYTES) -> Tuple[str, str, bytes]:
                 .strip()
                 .lower()
             )
-            if ctype and ctype not in READABLE_TYPES:
-                raise FetchError(f"not a readable page ({ctype})")
+            if ctype not in READABLE_TYPES:
+                raise FetchError(f"not a readable page ({ctype or 'no content type'})")
             body = bytearray()
             for chunk in resp.stream(64 * 1024):
                 body.extend(chunk)

@@ -36,6 +36,8 @@ export interface ResearchJob {
   step: string;
   error: string | null;
   summary: string | null;
+  /** Asked to stop; it ends at its next checkpoint. */
+  stopping?: boolean;
 }
 
 export interface ResearchSource {
@@ -174,14 +176,19 @@ export function withoutSourcesList(md: string): string {
 export const linkCitations = (md: string) =>
   md.replace(/\[(\d{1,3})\](?!\()/g, (_, n) => `[[${n}]](#src-${n})`);
 
-/** `href` when it is an http(s) URL, else null: model- and web-derived links go nowhere else. */
-export function safeHref(href: string | undefined): string | null {
+/**
+ * `href` when it is an http(s) URL, else null: model- and web-derived links
+ * go nowhere else. With `allowed`, only those URLs (a job's sources) pass.
+ */
+export function safeHref(
+  href: string | undefined,
+  allowed?: Set<string>
+): string | null {
   if (!href) return null;
   try {
     const url = new URL(href);
-    return url.protocol === "http:" || url.protocol === "https:"
-      ? url.href
-      : null;
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    return !allowed || allowed.has(url.href) ? url.href : null;
   } catch {
     return null;
   }
