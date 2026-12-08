@@ -720,9 +720,18 @@ def run_container(impl, weights_id, device_id=0, host_port=None, use_image_overr
 
             if job_id:
                 try:
-                    # Record the full set of chip slots the model occupies but only the primary slot is passed to inference server
+                    from docker_control.chip_allocator import (
+                        ChipSlotAllocator,
+                        _WHOLE_BOARD_MESH_DEVICES,
+                    )
+
+                    # Record the full set of chip slots the model occupies even when only
+                    # device_id=0 was passed (e.g. direct caller or whole-board mesh model).
                     explicit_device_ids = [int(x.strip()) for x in str(device_id).split(",")]
-                    if len(explicit_device_ids) > 1:
+                    if device in _WHOLE_BOARD_MESH_DEVICES:
+                        deployment_device_ids = list(range(ChipSlotAllocator().total_slots))
+                        primary_device_id = 0
+                    elif len(explicit_device_ids) > 1:
                         # Caller passed an explicit multi-slot list — respect it as-is.
                         deployment_device_ids = explicit_device_ids
                     elif chips_required > 1:

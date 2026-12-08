@@ -154,15 +154,13 @@ export function ChipConfigStep({ onConfirm, placement, chipStatus }: ChipConfigS
         : false,
     [chipStatus]
   );
-  // Slots the "All Devices" choice sends: the full board for flexible models
-  // (card-pair grouped) and for a model that also allows a single-device default
-  // (e.g. Qwen3-Embedding-0.6B -- picking "All Devices" must actually select all
-  // slots so the parent's allSlotsSelected/force_full_board logic fires), or just
-  // the base slot for standard multi-chip-only models (backend allocates the rest).
+  // Slots the "All Devices" choice confirms: always the full board so every
+  // whole-board placement keeps consistent slot occupancy in the UI.
   const multiSlots = useMemo(
-    () => (isGrouped || allowsSingle ? fullBoardSlots(chipStatus?.total_slots ?? 4) : [0]),
-    [isGrouped, allowsSingle, chipStatus]
+    () => fullBoardSlots(chipStatus?.total_slots ?? 4),
+    [chipStatus]
   );
+  const boardSlotsCount = multiSlots.length;
 
   const slotFree = useCallback(
     (slotId: number) =>
@@ -251,7 +249,7 @@ export function ChipConfigStep({ onConfirm, placement, chipStatus }: ChipConfigS
       ? "This model uses a single device"
       : `This model uses one card (${groupSize} devices)`
     : !multiBoardFree
-      ? `Needs all ${chipStatus ? fullBoardSlots(chipStatus.total_slots).length : 4} devices free`
+      ? `Needs all ${boardSlotsCount} devices free`
       : null;
   const singleTitle = allowsSingle ? "1 Device" : "Single Card";
   const singleDescription = singleDisabled
@@ -392,11 +390,14 @@ export function ChipConfigStep({ onConfirm, placement, chipStatus }: ChipConfigS
               >
                 All Devices
               </div>
-              <div className="text-xs text-gray-500 font-mono">4 × devices</div>
+              <div className="text-xs text-gray-500 font-mono">
+                {boardSlotsCount} × devices
+              </div>
             </div>
           </div>
           <p className="text-sm text-gray-400 leading-relaxed">
-            {multiReason ?? "Deploy across all 4 devices. Required for 70B+ large models."}
+            {multiReason ??
+              `Deploy across all ${boardSlotsCount} devices. Required for 70B+ large models.`}
           </p>
         </button>
       </div>

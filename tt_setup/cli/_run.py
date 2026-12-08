@@ -8,13 +8,15 @@ import shutil
 import sys
 import subprocess
 import time
+from rich.text import Text
 from datetime import datetime
 from tt_setup import install_mode
 from tt_setup.startup_checks import check_startup_freshness
-from tt_setup.console import _fmt_duration, add_note, begin_phase, build_note, confirm, console, end_phase, end_run, get_notes, is_verbose, notice_panel, ready_panel, register_setup_phases, rename_phase, show_detail, step, steps_panel, stop_active_phase
+from tt_setup.console import _fmt_duration, add_note, begin_phase, build_note, confirm, console, end_phase, end_run, get_notes, is_verbose, no_clear, notice_panel, ready_panel, register_setup_phases, rename_phase, show_detail, step, steps_panel, stop_active_phase
 from tt_setup.constants import *
 from tt_setup.logging import startup_log
-from tt_setup.shell import check_tt_smi, display_welcome_banner, resolve_hardware_label, run_preflight_checks
+from tt_setup.logo import intro_enabled, play_intro
+from tt_setup.shell import check_tt_smi, display_welcome_banner, launch_context, resolve_hardware_label, run_preflight_checks
 from tt_setup.docker_diag import classify_pull_failure, handle_docker_compose_result, run_docker_compose_with_progress, suggest_pip_fixes
 from tt_setup.docker import (
     build_docker_compose_command,
@@ -319,7 +321,7 @@ def _run(args):
 
         if args.help_env:
             print(f"""
-{C_TT_PURPLE}{C_BOLD}TT Studio Environment Variables Help{C_RESET}
+{C_TT_ACCENT}{C_BOLD}TT Studio Environment Variables Help{C_RESET}
 
 {C_CYAN}{C_BOLD}Core Configuration:{C_RESET}
 {'=' * 80}
@@ -340,6 +342,11 @@ def _run(args):
   {C_YELLOW}TT_STUDIO_DISABLE_HF_XET{C_RESET}            Set true to disable Hugging Face Xet
                                       transfer for weight downloads and use
                                       plain HTTPS instead (slower; default off)
+  {C_YELLOW}HF_ENDPOINT{C_RESET}                         Hugging Face base URL for the backend's
+                                      Hub lookups (https only; default
+                                      https://huggingface.co)
+  {C_YELLOW}TT_NEWS_FEED_URL{C_RESET}                    News feed for the What's new page (https
+                                      JSON Feed); empty turns it off
 
 {C_ORANGE}{C_BOLD}Hardware:{C_RESET}
 {'=' * 80}
@@ -442,6 +449,10 @@ def _run(args):
             from tt_setup.monitor import run_status
             sys.exit(run_status(dev_mode=args.dev))
 
+        if args.logo:
+            from tt_setup.logo import run_logo
+            sys.exit(run_logo(args.logo))
+
         if args.info:
             # Re-render the "TT Studio is ready" summary from live probes.
             show_ready_panel(args)
@@ -530,23 +541,49 @@ def _run(args):
 
         run_start = time.monotonic()
 
-        # Install the sticky-top stepper FIRST, on an empty screen — this is what
-        # keeps it from corrupting (nothing pre-existing for the region to fight).
-        # Everything below (banner, steps panel, prompts, build) scrolls beneath it.
-        register_setup_phases()
-
-        # Banner prints below the sticky stepper (it skips its own screen-clear
-        # when the region is active, since clearing would reset the region).
-        display_welcome_banner(dev_mode=args.dev)
-
-        # Mode/context shown in the upfront steps overview. (AI Playground depends
-        # on a var set during Configure, so this shows the locally-known mode.)
+        # Mode/context for the run overview. (AI Playground depends on a var set
+        # during Configure, so this shows the locally-known mode.)
         mode_parts = ["Local"]
         if args.dev:
             mode_parts.append("Dev")
         if detect_tt_hardware():
             mode_parts.append("TT Hardware")
-        console.print(steps_panel(context=[f"Mode · {' + '.join(mode_parts)}"]))
+        mode = " + ".join(mode_parts)
+        branch, cwd, _name = launch_context()
+
+        # Welcome intro: the logo spins once, settles under a typed-in "Welcome
+        # to TT Studio", then dissolves. It draws on the alternate screen, so it
+        # must run before the sticky stepper installs its scroll region. Any key
+        # skips it.
+        intro = not args.no_intro and intro_enabled(
+            sys.stdout.isatty(), sys.stdin.isatty(), no_clear(), os.environ
+        )
+        if intro:
+            # False when the terminal can't show it (no colour, too small).
+            intro = play_intro(context="  ·  ".join(x for x in (branch, cwd) if x))
+
+        # Install the sticky-top stepper FIRST, on an empty screen — this is what
+        # keeps it from corrupting (nothing pre-existing for the region to fight).
+        # Everything below (banner, steps panel, prompts, build) scrolls beneath it.
+        register_setup_phases()
+
+        if intro:
+            # The intro already welcomed the user, so the wordmark banner and
+            # the steps overview would just repeat it: one quiet line instead.
+            line = Text()
+            line.append("TT Studio", style="accent.bold")
+            for part in (branch, cwd, mode):
+                if part:
+                    line.append("  ·  ", style="muted")
+                    line.append(part, style="muted")
+            console.print(line)
+            console.print()
+        else:
+            # Banner prints below the sticky stepper (it skips its own
+            # screen-clear when the region is active, since clearing would reset
+            # the region).
+            display_welcome_banner(dev_mode=args.dev)
+            console.print(steps_panel(context=[f"Mode · {mode}"]))
 
         # Repo moved (or a different clone launched)? Re-point the tt-studio
         # shell shortcut at this checkout. Silent no-op otherwise.

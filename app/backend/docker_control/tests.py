@@ -355,7 +355,7 @@ class ChipResetLockTests(SimpleTestCase):
 
         events = []
 
-        async def fake_reset(device_ids, *, force_refresh):
+        async def fake_reset(device_ids, *, force_refresh, **_):
             events.append("start")
             await asyncio.sleep(0.05)
             events.append("end")

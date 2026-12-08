@@ -61,9 +61,12 @@ from .docker_control_client import (
 )
 from docker_control.chip_allocator import (
     INFRA_CONTAINER_PREFIXES,
+    _WHOLE_BOARD_MESH_DEVICES,
     _detect_device_ids_from_mounts,
 )
 from .image_pull import start_prepull_and_deploy, get_pull_job, clamp_progress_pct, request_pull_cancel
+from . import notifications
+from .notifications import notify_model_failed, notify_reset
 from types import SimpleNamespace
 from uuid import uuid4
 from shared_config.model_config import model_implmentations, infer_chips_required, _impl_selector
@@ -197,6 +200,7 @@ def _has_chip_tier_overrides(model_name: str) -> bool:
 def _lookup_deployment_device_ids(container_id):
     """Return the list of device slot ids associated with a deployment, or []."""
     try:
+        from docker_control.chip_allocator import ChipSlotAllocator
         from docker_control.models import ModelDeployment
         deployment = ModelDeployment.objects.filter(container_id=container_id).first()
         if not deployment:
@@ -208,6 +212,12 @@ def _lookup_deployment_device_ids(container_id):
                 normalized.append(int(d))
             except (TypeError, ValueError):
                 continue
+        raw_device = getattr(deployment, "device", None)
+        device_name = raw_device.strip().lower() if isinstance(raw_device, str) else ""
+        if device_name in _WHOLE_BOARD_MESH_DEVICES:
+            board_slots = ChipSlotAllocator().total_slots
+            if board_slots > 1:
+                return list(range(board_slots))
         if normalized:
             return normalized
         single = getattr(deployment, "device_id", None)
@@ -349,6 +359,12 @@ _BOARD_TO_DEVICE_CONFIGS = {
 
 class ContainersView(APIView):
     def get(self, request, *args, **kwargs):
+        return Response(self.catalog_rows(), status=status.HTTP_200_OK)
+
+    @staticmethod
+    def catalog_rows():
+        """Every deployable model (catalog and verified community bundles) with
+        its compatibility for this board."""
         # Detect current board type using tt-smi command
         current_board = detect_board_type()
         logger.info(f"Detected board type: {current_board}")
@@ -402,13 +418,38 @@ class ContainersView(APIView):
                 "current_board": current_board,
                 "status": impl.status,
                 "chips_required": chips_required,
+                "deploys_whole_board": bool(
+                    current_board != "unknown"
+                    and impl.model_type != ModelTypes.TRAINING
+                    and deploys_whole_board(impl, current_board)
+                ),
                 # Lets the UI pre-flight the HF gate before attempting a deploy.
                 "hf_model_id": impl.hf_model_id,
                 "source": launchers.INFERENCE_SERVER,
             })
 
         data.extend(_community_model_entries(current_board))
-        return Response(data, status=status.HTTP_200_OK)
+        return data
+
+
+class HfLookupView(View):
+    """What TT-Studio can do with a pasted Hugging Face link.
+
+    ``GET ?repo=<link or owner/name>`` returns the catalog models built from that
+    repo, with their compatibility for this board, and what the Hub says about it.
+    Async so its slow outbound calls run off the event loop (see hf_lookup.lookup).
+    The saved HF token is used server-side only and never returned.
+    """
+
+    async def get(self, request, *args, **kwargs):
+        from docker_control import hf_lookup
+        from shared_config.user_config import get_hf_token
+
+        token = await asyncio.to_thread(get_hf_token)
+        code, body = await hf_lookup.lookup(
+            request.GET.get("repo", ""), ContainersView.catalog_rows, token
+        )
+        return JsonResponse(body, status=code)
 
 
 def _community_model_entries(current_board):
@@ -813,16 +854,26 @@ class DeployView(APIView):
             impl = model_implmentations[impl_id]
             chips_required = infer_chips_required(impl.device_configurations)
             board_type = detect_board_type()
-            # Media models (e.g. FLUX) can be inferred as single-chip yet deploy across
-            # a whole multi-chip board because they have no single-chip spec for the
-            # board's constituent chip. The inference server then claims the full mesh,
-            # so we must reserve and record every slot — not just slot 0.
+            # Catalog models (e.g. FLUX on Blackhole/Wormhole meshes, or Qwen2.5-7B on
+            # N150X4) can be inferred as single-chip yet deploy across a whole
+            # multi-chip board because they have no single-chip spec for the board's
+            # constituent chip. The inference server then claims the full mesh, so we
+            # must reserve and record every slot — even when device_id=0 was sent.
+            # Llama-3.1-8B on one P300 card (device_id 0,1 / 2,3) is the QB2
+            # paired-chip path below (--device p300). The base model has no p150
+            # spec, but that only makes an unpinned deploy whole-board, not this one.
+            llama_card_pair = (
+                board_type == "P300x2"
+                and _is_llama31_8b_model(impl.model_name)
+                and sorted(requested_device_ids) in ([0, 1], [2, 3])
+            )
             mesh_whole_board = (
-                impl.model_type != ModelTypes.CHAT
+                impl.model_type != ModelTypes.TRAINING
                 and chips_required == 1
-                and not requested_device_ids
+                and not llama_card_pair
                 and deploys_whole_board(impl, board_type)
             )
+            mandatory_whole_board = chips_required >= 4 or mesh_whole_board
             should_force_full_board_llama = (
                 impl.model_type == ModelTypes.CHAT
                 and force_full_board_requested
@@ -889,32 +940,40 @@ class DeployView(APIView):
             # Allocate a chip slot for all model types so device_id is always set correctly.
             try:
                 allocator = ChipSlotAllocator()
+                if mandatory_whole_board and requested_device_ids:
+                    full_slots = list(range(allocator.total_slots))
+                    valid_whole_board_requests = {
+                        (0,),
+                        tuple(full_slots),
+                        tuple(range(min(4, allocator.total_slots))),
+                    }
+                    if tuple(requested_device_ids) not in valid_whole_board_requests:
+                        raise AllocationError(
+                            f"{impl.model_name} requires all {allocator.total_slots} chip slots "
+                            f"and cannot be pinned to device_id={','.join(map(str, requested_device_ids))}."
+                        )
+
+                whole_board_deploy = whole_board_deploy or mandatory_whole_board
                 # Card-pair training on P300x2 (device_id "0,1"/"2,3") and full-board
                 # training (force_full_board) are both driven by the frontend, exactly
                 # like the flexible Llama path — no server-side slot normalization needed.
                 if whole_board_deploy:
                     # Whole-board deploy (forced QB2 Llama, training, embedding models,
-                    # a single-chip model on a Wormhole mesh board, or a media model
-                    # like FLUX with no single-chip spec) takes over the entire board —
-                    # reserve all slots.
-                    full_board_validation = allocator._validate_manual_allocation(
-                        0, allocator.total_slots, impl.model_name
+                    # a single-chip model on a Wormhole mesh board, or a mesh-only
+                    # whole-board model like FLUX/70B) takes over the entire board —
+                    # reserve all slots via multi-chip allocation so conflicts carry details.
+                    device_id = allocator.allocate_chip_slot(
+                        impl.model_name,
+                        manual_override=0 if manual_device_id == 0 else None,
+                        chips_required=allocator.total_slots,
                     )
-                    if not full_board_validation["valid"]:
-                        return Response(
-                            {
-                                "status": "error",
-                                "error_type": "multi_chip_conflict",
-                                "message": full_board_validation["message"],
-                            },
-                            status=status.HTTP_409_CONFLICT,
-                        )
-                    device_id = 0
-                    device_ids = list(range(min(4, allocator.total_slots)))
+                    device_ids = list(range(allocator.total_slots))
                 else:
                     device_id = allocator.allocate_chip_slot(
                         impl.model_name,
-                        manual_override=manual_device_id
+                        manual_override=manual_device_id,
+                        # The card pair is validated slot by slot below.
+                        chips_required=1 if llama_card_pair else None,
                     )
                     # If multiple device IDs were requested, validate every slot and pass
                     # them all to the inference server call; otherwise use the allocated slot.
@@ -998,9 +1057,10 @@ class DeployView(APIView):
                     device = "p300x2"
                     inference_device_id = None
                 else:
-                    if chips_required > 1 or use_whole_board_deploy:
-                        # Genuinely multi-chip model, or a single-chip model deploying
-                        # across a whole Wormhole mesh board — use the board-level device.
+                    if chips_required > 1 or use_whole_board_deploy or mesh_whole_board:
+                        # Genuinely multi-chip model, a single-chip model deploying across
+                        # a whole Wormhole mesh board, or a chat model with no constituent
+                        # single-chip spec on this board — use the board-level device.
                         device = map_board_type_to_device_name(board_type)
                     else:
                         # User pinned a slot, or a per-chip-default board (e.g. P300x2) —
@@ -1150,6 +1210,7 @@ class DeployView(APIView):
                                 if dep:
                                     dep.status = "stopped"
                                     dep.save()
+                                    notify_model_failed(dep, result.message)
                             except Exception:
                                 pass
                             return None, (result.message or "TT Inference Server did not return a job_id")
@@ -1558,6 +1619,8 @@ def _sync_chat_deployment_record(job_id: str, progress_data: dict) -> None:
         elif job_status in ("error", "failed", "cancelled", "timeout"):
             dep.status = "stopped"
             dep.save()
+            if job_status != "cancelled":
+                notify_model_failed(dep, progress_data.get("message"))
             logger.info(
                 f"Marked ModelDeployment for {dep.model_name} as stopped (job status: {job_status})"
             )
@@ -2751,6 +2814,31 @@ class ContainerEventsView(APIView):
         return response
 
 
+_SINCE_RE = re.compile(r"[0-9]{1,18}")
+
+
+class NotificationEventsView(APIView):
+    """``GET /docker-api/events/?since=N``: notifications newer than ``N``.
+
+    Returns ``{"events": [...], "latest": <newest seq>, "feed_id": <id>}``, events
+    oldest first. ``since`` defaults to 0 (everything still in the ring). A new
+    ``feed_id`` means the feed was recreated and seq numbering restarted.
+    """
+
+    def get(self, request):
+        raw = request.query_params.get("since", "0")
+        if not _SINCE_RE.fullmatch(raw or ""):
+            return Response(
+                {"error": "since must be a non-negative integer"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        since = int(raw)
+        log = notifications.event_log
+        return Response(
+            {"events": log.since(since), "latest": log.latest(), "feed_id": log.feed_id()}
+        )
+
+
 class DeploymentHistoryView(APIView):
     """Get deployment history from database"""
     
@@ -3840,13 +3928,17 @@ async def _astream_stop_remove_container(container_id, truncated):
 _CHIP_RESET_LOCK = asyncio.Lock()
 
 
-async def _astream_tt_smi_reset(device_ids, *, force_refresh):
+async def _astream_tt_smi_reset(device_ids, *, force_refresh, announce_success=False):
     """Run `tt-smi -r [ids]` (whole board when empty), streaming its output.
 
     A single batched invocation resets all of the given chips at once, which is
     safer than resetting each chip in a loop. Yields ("log", line) per output
     line, then ("ok", succeeded) once. Marks the resetting cache state before and
     clears it after; refreshes the tt-smi cache on success only when force_refresh.
+
+    A failed reset is always added to the notifications feed. Success is only when
+    ``announce_success`` is set: a reset the user asked for, not the one that follows
+    every model stop.
     """
     ansi_re = re.compile(r'\x1b\[[0-9;]*m|\|[0-9;]*m')
     id_args = [str(d) for d in device_ids]
@@ -3896,6 +3988,8 @@ async def _astream_tt_smi_reset(device_ids, *, force_refresh):
         yield ("log", f"Reset of {label} attempt {attempt} failed (exit code {returncode})")
 
     await asyncio.to_thread(SystemResourceService.clear_device_state_cache)
+    if not reset_ok or announce_success:
+        await asyncio.to_thread(notify_reset, reset_ok, device_ids)
     if reset_ok and force_refresh:
         try:
             await asyncio.to_thread(SystemResourceService.force_refresh_tt_smi_cache)
@@ -3906,10 +4000,14 @@ async def _astream_tt_smi_reset(device_ids, *, force_refresh):
     yield ("ok", reset_ok)
 
 
-async def _astream_reset_phase(device_ids, *, force_refresh, success_msg, partial_msg):
+async def _astream_reset_phase(
+    device_ids, *, force_refresh, success_msg, partial_msg, announce_success=False
+):
     """Stream a reset as SSE `resetting` logs followed by a `complete` event."""
     reset_ok = False
-    async for kind, payload in _astream_tt_smi_reset(device_ids, force_refresh=force_refresh):
+    async for kind, payload in _astream_tt_smi_reset(
+        device_ids, force_refresh=force_refresh, announce_success=announce_success
+    ):
         if kind == "log":
             yield _sse_event({"type": "log", "step": "resetting", "message": payload})
         else:
@@ -4015,6 +4113,7 @@ class ResetStreamView(View):
 
         async def generate():
             yield "retry: 1000\n\n"
+            finished = False  # the reset phase ran and recorded its own notification
             try:
                 yield _sse_event({"type": "step", "step": "resetting", "message": f"Resetting {label}…"})
                 if _CHIP_RESET_LOCK.locked():
@@ -4025,9 +4124,13 @@ class ResetStreamView(View):
                         force_refresh=False,
                         success_msg=f"Reset of {label} completed successfully",
                         partial_msg=f"Reset of {label} did not complete successfully. Manual intervention may be required.",
+                        announce_success=True,
                     ):
                         yield event
+                finished = True
             except Exception as e:
+                if not finished:
+                    await asyncio.to_thread(notify_reset, False, device_ids)
                 # Always emit a terminal event so the client never sees an abrupt
                 # close ("Connection to stream lost") on an unexpected failure.
                 logger.error(f"Reset stream for {label} failed: {e}", exc_info=True)
@@ -4092,6 +4195,7 @@ async def _run_reset_all_job():
         _reset_all_write_state(state)
 
     _reset_all_write_state(state)
+    notified = False  # whether this job's outcome is already in the notifications feed
     try:
         # Phase 1: stop & remove every deployed model, then verify and retry any
         # survivors so a model is never left running.
@@ -4128,6 +4232,10 @@ async def _run_reset_all_job():
             state["ok"] = False
             state["error"] = "Could not delete: " + ", ".join(state["remaining"])
             _reset_all_write_state(state)
+            notified = True
+            await asyncio.to_thread(
+                notify_reset, False, (), "Some models could not be stopped: " + ", ".join(state["remaining"])
+            )
             return
 
         # Phase 2: reset the whole board (only once every model is gone).
@@ -4135,11 +4243,12 @@ async def _run_reset_all_job():
         _log("All models stopped — resetting board…")
         reset_ok = False
         async with _CHIP_RESET_LOCK:
-            async for kind, payload in _astream_tt_smi_reset([], force_refresh=True):
+            async for kind, payload in _astream_tt_smi_reset([], force_refresh=True, announce_success=True):
                 if kind == "log":
                     _log(payload)
                 else:
                     reset_ok = bool(payload)
+                    notified = True
 
         state["step"] = "done"
         state["done"] = True
@@ -4149,6 +4258,8 @@ async def _run_reset_all_job():
         _reset_all_write_state(state)
     except Exception as e:
         logger.exception("reset_all job failed")
+        if not notified:
+            await asyncio.to_thread(notify_reset, False)
         state["step"] = "done"
         state["done"] = True
         state["ok"] = False

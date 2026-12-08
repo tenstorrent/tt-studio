@@ -48,6 +48,7 @@ class IgnoreClientContentNegotiation(DefaultContentNegotiation):
 from .serializers import InferenceSerializer, ModelWeightsSerializer
 from .log_classifier import classify_startup_phase
 from .image_generation import ImageGenerationError, generate_image
+from . import app_keys
 
 
 # Module-level latch: tracks the highest phase + cached state we've ever seen
@@ -1374,9 +1375,9 @@ class OpenAIAudioSpeechView(APIView):
     hf_model_id -- the same lookup OpenAIEmbeddingsView uses for embeddings.
     """
     def post(self, request, *args, **kwargs):
-        if not _check_upstream_auth(request):
-            return Response({"error": {"message": "Unauthorized"}},
-                            status=status.HTTP_401_UNAUTHORIZED)
+        denied = _gateway_auth_error(request)
+        if denied is not None:
+            return denied
 
         data = request.data
         model_name = data.get("model")
@@ -1440,9 +1441,9 @@ class OpenAIAudioTranscriptionsView(APIView):
     OpenAIEmbeddingsView uses but for audio.
     """
     def post(self, request, *args, **kwargs):
-        if not _check_upstream_auth(request):
-            return Response({"error": {"message": "Unauthorized"}},
-                            status=status.HTTP_401_UNAUTHORIZED)
+        denied = _gateway_auth_error(request)
+        if denied is not None:
+            return denied
 
         _ensure_multipart_content_length(request)
         data = request.data
@@ -2065,13 +2066,24 @@ def _resolve_deploy_by_model_name(model_name: str):
     return matches[idx % len(matches)]
 
 
-def _check_upstream_auth(request) -> bool:
-    """Validate the LiteLLM -> backend shared secret. True if authorized."""
-    if not LITELLM_UPSTREAM_KEY:
-        return True
-    auth = request.headers.get("Authorization", "")
-    token = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else ""
-    return token == LITELLM_UPSTREAM_KEY
+def _gateway_auth_error(request) -> Optional[JsonResponse]:
+    """Authorize a request to the OpenAI-compatible endpoint.
+
+    Accepts the LiteLLM -> backend shared secret or a per-app API key (see
+    model_control.app_keys for the policy). Returns None when authorized,
+    otherwise the OpenAI-shaped 401/403/429 response to send back.
+    """
+    denied = app_keys.authorize(
+        app_keys.presented_key(request.headers),
+        LITELLM_UPSTREAM_KEY,
+        app_keys.get_store(),
+    )
+    if denied is None:
+        return None
+    response = JsonResponse(denied.body(), status=denied.status)
+    if denied.retry_after is not None:
+        response["Retry-After"] = str(denied.retry_after)
+    return response
 
 
 @method_decorator(csrf_exempt, name="dispatch")
@@ -2084,8 +2096,10 @@ class OpenAIChatCompletionsView(View):
     """
 
     async def post(self, request, *args, **kwargs):
-        if not _check_upstream_auth(request):
-            return JsonResponse({"error": {"message": "Unauthorized"}}, status=401)
+        # Off the event loop: admitting a key may flush usage to disk.
+        denied = await asyncio.to_thread(_gateway_auth_error, request)
+        if denied is not None:
+            return denied
 
         try:
             data = json.loads(request.body)
@@ -2168,9 +2182,9 @@ class OpenAIModelsView(APIView):
     """
 
     def get(self, request, *args, **kwargs):
-        if not _check_upstream_auth(request):
-            return Response({"error": {"message": "Unauthorized"}},
-                            status=status.HTTP_401_UNAUTHORIZED)
+        denied = _gateway_auth_error(request)
+        if denied is not None:
+            return denied
         seen = set()
         data = []
         for _, entry in _running_coding_agent_deploys():
@@ -2199,9 +2213,9 @@ class OpenAIEmbeddingsView(APIView):
     """
 
     def post(self, request, *args, **kwargs):
-        if not _check_upstream_auth(request):
-            return Response({"error": {"message": "Unauthorized"}},
-                            status=status.HTTP_401_UNAUTHORIZED)
+        denied = _gateway_auth_error(request)
+        if denied is not None:
+            return denied
 
         data = request.data
         model_name = data.get("model")
@@ -2269,9 +2283,9 @@ class OpenAIImagesGenerationsView(APIView):
     """
 
     def post(self, request, *args, **kwargs):
-        if not _check_upstream_auth(request):
-            return Response({"error": {"message": "Unauthorized"}},
-                            status=status.HTTP_401_UNAUTHORIZED)
+        denied = _gateway_auth_error(request)
+        if denied is not None:
+            return denied
 
         data = request.data
         model_name = data.get("model")
@@ -2403,6 +2417,106 @@ class CodingAgentsView(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+_APP_KEY_CREATE_FIELDS = {"name", "expires_in_days", "rpm_limit"}
+_APP_KEY_UPDATE_FIELDS = {"name", "paused", "rpm_limit"}
+
+
+def _app_key_bad_request(message: str) -> Response:
+    return Response({"error": message}, status=status.HTTP_400_BAD_REQUEST)
+
+
+def _app_key_body(request, allowed: set) -> tuple[Optional[dict], Optional[Response]]:
+    data = request.data
+    if not isinstance(data, dict):
+        return None, _app_key_bad_request("Request body must be a JSON object")
+    unknown = sorted(set(data) - allowed)
+    if unknown:
+        return None, _app_key_bad_request(f"Unknown field(s): {', '.join(unknown)}")
+    return dict(data), None
+
+
+class AppKeysView(APIView):
+    """List (GET) and create (POST) per-app API keys for the OpenAI endpoint.
+
+    Listing never includes secrets; creating returns the new key once.
+    """
+
+    parser_classes = [JSONParser]
+
+    def get(self, request, *args, **kwargs):
+        store = app_keys.get_store()
+        return Response(
+            {
+                "keys": store.list(),
+                "auth_mode": app_keys.auth_mode(LITELLM_UPSTREAM_KEY, store),
+                # The LiteLLM gateway is a separate entry point (its own master
+                # key); app keys don't govern it. Never return the key itself.
+                "litellm_enabled": bool(LITELLM_MASTER_KEY),
+                "gateway_port": LITELLM_PORT,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    def post(self, request, *args, **kwargs):
+        data, error = _app_key_body(request, _APP_KEY_CREATE_FIELDS)
+        if error is not None:
+            return error
+        try:
+            summary, secret = app_keys.get_store().create(
+                data.get("name"),
+                expires_in_days=data.get("expires_in_days"),
+                rpm_limit=data.get("rpm_limit"),
+            )
+        except ValueError as exc:
+            return _app_key_bad_request(str(exc))
+        except OSError as exc:
+            logger.error(f"Couldn't save app key: {exc}")
+            return Response({"error": "Couldn't save the key"},
+                            status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        response = Response({"key": summary, "secret": secret}, status=status.HTTP_201_CREATED)
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class AppKeyDetailView(APIView):
+    """Pause/resume, rename or re-limit (PATCH) and revoke (DELETE) one key."""
+
+    parser_classes = [JSONParser]
+
+    def patch(self, request, key_id, *args, **kwargs):
+        if not app_keys.KEY_ID_RE.match(key_id):
+            return Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
+        data, error = _app_key_body(request, _APP_KEY_UPDATE_FIELDS)
+        if error is not None:
+            return error
+        if not data:
+            return _app_key_bad_request("Nothing to change")
+        try:
+            summary = app_keys.get_store().update(key_id, data)
+        except ValueError as exc:
+            return _app_key_bad_request(str(exc))
+        except OSError as exc:
+            logger.error(f"Couldn't save app key change: {exc}")
+            return Response({"error": "Couldn't save the change"},
+                            status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        if summary is None:
+            return Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
+        return Response({"key": summary}, status=status.HTTP_200_OK)
+
+    def delete(self, request, key_id, *args, **kwargs):
+        if not app_keys.KEY_ID_RE.match(key_id):
+            return Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            removed = app_keys.get_store().revoke(key_id)
+        except OSError as exc:
+            logger.error(f"Couldn't save app key revocation: {exc}")
+            return Response({"error": "Couldn't save the change"},
+                            status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        if not removed:
+            return Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 # App marketplace. Sits beside the coding-agent gateway views because every app
