@@ -137,6 +137,8 @@ class CleanupAllTests(unittest.TestCase):
                 stack.enter_context(patch.object(_cl_orch, "check_docker_access", return_value=True))
                 stack.enter_context(patch.object(_cl_orch, "_docker_reclaimable_bytes", return_value={
                     "images": 0, "model_volumes": 0, "app_volumes": 0, "anon_volumes": 0}))
+                stack.enter_context(patch.object(_cl_orch, "_docker_shared_inventory", return_value={
+                    "model_volumes": 0, "app_volumes": 0, "images": 0, "deployments": 0}))
                 stack.enter_context(patch("builtins.input", return_value="n"))
                 stack.enter_context(patch.object(_cl_orch,
                     "_cleanup_runtime",
@@ -195,6 +197,8 @@ class CleanupAllTests(unittest.TestCase):
                 stack.enter_context(patch.object(_cl_orch, "check_docker_access", return_value=True))
                 stack.enter_context(patch.object(_cl_orch, "_docker_reclaimable_bytes", return_value={
                     "images": 0, "model_volumes": 0, "app_volumes": 0, "anon_volumes": 0}))
+                stack.enter_context(patch.object(_cl_orch, "_docker_shared_inventory", return_value={
+                    "model_volumes": 0, "app_volumes": 0, "images": 0, "deployments": 0}))
                 stack.enter_context(patch.object(_cl_orch, "_cleanup_runtime"))
                 stack.enter_context(patch.object(_cl_orch, "_remove_local_tt_studio_images", return_value=0))
                 stack.enter_context(patch.object(_cl_orch, "_remove_tt_studio_model_volumes", return_value=0))
@@ -215,6 +219,48 @@ class CleanupAllTests(unittest.TestCase):
             self.assertFalse(workflow_generated.exists())
             self.assertTrue(sentinel.exists())
             self.assertTrue(sentinel.read_text().isdigit())
+
+    def test_purge_all_keep_hf_cache_leaves_weights_and_wipes_the_rest(self):
+        # --purge-all --keep-hf-cache must not even look at the HF cache, so a
+        # user's downloaded weights survive a full reset of everything else.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            persistent = root / "tt_studio_persistent_volume"
+            persistent.mkdir()
+            env_file = root / ".env"
+            env_file.write_text("HF_TOKEN=hf_test\n")
+            hf_model = root / "hf" / "models--org--model"
+            hf_model.mkdir(parents=True)
+            (hf_model / "weights.bin").write_text("w")
+            sentinel = root / "app" / "frontend" / "public" / ".cleanup-pending"
+
+            with contextlib.ExitStack() as stack:
+                for patcher in self._patch_cleanup_paths(root, sentinel):
+                    stack.enter_context(patcher)
+                stack.enter_context(patch.object(_cl_orch,
+                    "get_env_var", side_effect=lambda name, default="": default))
+                stack.enter_context(patch.object(_cl_orch, "check_docker_access", return_value=True))
+                stack.enter_context(patch.object(_cl_orch, "_docker_reclaimable_bytes", return_value={
+                    "images": 0, "model_volumes": 0, "app_volumes": 0, "anon_volumes": 0}))
+                stack.enter_context(patch.object(_cl_orch, "_docker_shared_inventory", return_value={
+                    "model_volumes": 0, "app_volumes": 0, "images": 0, "deployments": 0}))
+                stack.enter_context(patch.object(_cl_orch, "_cleanup_runtime"))
+                stack.enter_context(patch.object(_cl_orch, "_remove_local_tt_studio_images", return_value=0))
+                stack.enter_context(patch.object(_cl_orch, "_remove_tt_studio_model_volumes", return_value=0))
+                stack.enter_context(patch.object(_cl_orch, "_remove_marketplace_app_volumes", return_value=0))
+                stack.enter_context(patch.object(_cl_orch, "_prune_anonymous_volumes", return_value=0))
+                listed = stack.enter_context(patch.object(
+                    _cl_orch, "_hf_cache_model_dirs",
+                    return_value=[("org/model", str(hf_model), 1)]))
+                args = SimpleNamespace(cleanup_all=True, yes=True, no_sudo=True, dev=False,
+                                       keep_hf_cache=True)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    run.cleanup_resources(args)
+
+            listed.assert_not_called()
+            self.assertTrue(hf_model.exists())
+            self.assertFalse(persistent.exists())
+            self.assertFalse(env_file.exists())
 
     def test_plain_stop_preserves_welcome_setup_state(self):
         # A plain --stop must leave user_config.env byte-identical — secrets AND
@@ -242,6 +288,159 @@ class CleanupAllTests(unittest.TestCase):
                     run.cleanup_resources(args)
 
             self.assertEqual(user_config.read_text(), original)
+
+
+class PurgeAllSharedDockerTests(unittest.TestCase):
+    """Docker volumes, images and model containers are machine-wide objects with
+    no per-install label: every TT-Studio checkout on the box uses the same
+    volume_id_* / tt_studio_*_data names and the same image refs. --purge-all
+    therefore has to say it reaches them, and --yes alone must not be enough."""
+
+    _patch_cleanup_paths = CleanupAllTests._patch_cleanup_paths
+
+    SHARED = {"model_volumes": 4, "app_volumes": 2, "images": 7, "deployments": 1}
+    NONE = {"model_volumes": 0, "app_volumes": 0, "images": 0, "deployments": 0}
+    SIZES = {"images": 60 * 10**9, "model_volumes": 40 * 10**9,
+             "app_volumes": 10**9, "anon_volumes": 0}
+
+    def _run(self, *, yes, all_installs=False, inventory=None, answer="n",
+             tty=True, sizes=None):
+        """cleanup_resources(--purge-all) in a throwaway root. Returns a dict with
+        the result, whether the user was prompted, what docker removal ran, the
+        panel/console text, and the root."""
+        out = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            persistent = root / "tt_studio_persistent_volume"
+            persistent.mkdir()
+            env_file = root / ".env"
+            env_file.write_text("HF_TOKEN=x\n")
+            sentinel = root / "app" / "frontend" / "public" / ".cleanup-pending"
+            asked, removed, text = [], [], []
+            with contextlib.ExitStack() as stack:
+                for patcher in self._patch_cleanup_paths(root, sentinel):
+                    stack.enter_context(patcher)
+                stack.enter_context(patch.object(
+                    _cl_orch, "get_env_var", side_effect=lambda name, default="": default))
+                stack.enter_context(patch.object(_cl_orch, "check_docker_access", return_value=True))
+                stack.enter_context(patch.object(
+                    _cl_orch, "_docker_reclaimable_bytes", return_value=sizes or self.SIZES))
+                stack.enter_context(patch.object(
+                    _cl_orch, "_docker_shared_inventory",
+                    return_value=inventory if inventory is not None else self.SHARED))
+                stack.enter_context(patch.object(
+                    _cl_orch, "_cleanup_runtime",
+                    side_effect=lambda *a, **k: removed.append("runtime")))
+                for name in ("_remove_local_tt_studio_images", "_remove_tt_studio_model_volumes",
+                             "_remove_marketplace_app_volumes", "_prune_anonymous_volumes"):
+                    stack.enter_context(patch.object(
+                        _cl_orch, name, side_effect=lambda *a, _n=name, **k: removed.append(_n) or 0))
+                stack.enter_context(patch.object(_cl_orch.sys.stdin, "isatty", return_value=tty))
+                stack.enter_context(patch("builtins.input", side_effect=lambda *a: asked.append(a) or answer))
+                real_notice = _cl_orch.notice_panel
+                stack.enter_context(patch.object(
+                    _cl_orch, "notice_panel",
+                    side_effect=lambda title, lines, **k: text.append(title + "\n" + "\n".join(lines))
+                    or real_notice(title, lines, **k)))
+                buffer = io.StringIO()
+                with contextlib.redirect_stdout(buffer):
+                    out["result"] = run.cleanup_resources(SimpleNamespace(
+                        cleanup_all=True, yes=yes, all_installs=all_installs,
+                        no_sudo=True, dev=False))
+                text.append(buffer.getvalue())
+            out.update(asked=asked, removed=removed, text="\n".join(text),
+                       state_survived=persistent.exists() and env_file.exists())
+        return out
+
+    def test_yes_alone_still_asks_when_docker_objects_are_shared(self):
+        out = self._run(yes=True, answer="n")
+        self.assertEqual(len(out["asked"]), 1)
+        self.assertFalse(out["result"])
+        self.assertEqual(out["removed"], [])
+        self.assertTrue(out["state_survived"])
+
+    def test_yes_alone_proceeds_once_the_user_confirms(self):
+        out = self._run(yes=True, answer="y")
+        self.assertEqual(len(out["asked"]), 1)
+        self.assertTrue(out["result"])
+        self.assertIn("_remove_tt_studio_model_volumes", out["removed"])
+        self.assertFalse(out["state_survived"])
+
+    def test_all_installs_with_yes_skips_the_prompt(self):
+        out = self._run(yes=True, all_installs=True)
+        self.assertEqual(out["asked"], [])
+        self.assertTrue(out["result"])
+        self.assertIn("_remove_local_tt_studio_images", out["removed"])
+
+    def test_all_installs_without_yes_still_prompts(self):
+        out = self._run(yes=False, all_installs=True, answer="n")
+        self.assertEqual(len(out["asked"]), 1)
+        self.assertFalse(out["result"])
+        self.assertEqual(out["removed"], [])
+
+    def test_non_interactive_yes_without_the_flag_refuses_and_names_the_flag(self):
+        out = self._run(yes=True, tty=False)
+        self.assertEqual(out["asked"], [])
+        self.assertFalse(out["result"])
+        self.assertEqual(out["removed"], [])
+        self.assertTrue(out["state_survived"])
+        self.assertIn("--all-installs", out["text"])
+
+    def test_non_interactive_with_the_flag_proceeds(self):
+        out = self._run(yes=True, all_installs=True, tty=False)
+        self.assertTrue(out["result"])
+
+    def test_yes_is_unchanged_when_no_shared_docker_object_exists(self):
+        out = self._run(yes=True, inventory=self.NONE,
+                        sizes={"images": 0, "model_volumes": 0, "app_volumes": 0, "anon_volumes": 0})
+        self.assertEqual(out["asked"], [])
+        self.assertTrue(out["result"])
+
+    def test_danger_panel_says_other_installs_are_affected_with_counts(self):
+        out = self._run(yes=False, answer="n")
+        text = out["text"]
+        self.assertIn("other TT-Studio installs", text)
+        self.assertIn("4 model volume", text)
+        self.assertIn("2 app volume", text)
+        self.assertIn("7 image", text)
+        self.assertIn("1 running", text)
+        self.assertIn(run._format_bytes(101 * 10**9), text)  # volumes + images
+
+    def test_danger_panel_is_silent_about_other_installs_when_nothing_is_shared(self):
+        out = self._run(yes=False, inventory=self.NONE, answer="n")
+        self.assertNotIn("other TT-Studio installs", out["text"])
+
+
+class SharedDockerInventoryTests(unittest.TestCase):
+    def test_counts_the_objects_purge_all_removes(self):
+        def fake_run(cmd, **kwargs):
+            joined = " ".join(cmd)
+            if cmd[:3] == ["docker", "volume", "ls"]:
+                return SimpleNamespace(returncode=0, stderr="", stdout="\n".join([
+                    "volume_id_a", "volume_id_b", "tt_studio_open_webui_data",
+                    "tt_studio_data", "unrelated_vol", "app_hf_cache"]))
+            if cmd[:3] == ["docker", "image", "ls"]:
+                ref = [c for c in cmd if c.startswith("reference=")][0]
+                ids = {"reference=ghcr.io/tenstorrent/tt-studio/*": "aaa\nbbb",
+                       "reference=chromadb/chroma": "bbb\nccc"}.get(ref, "")
+                return SimpleNamespace(returncode=0, stderr="", stdout=ids)
+            if cmd[:2] == ["docker", "ps"]:
+                return SimpleNamespace(returncode=0, stderr="", stdout=(
+                    "tt-inference-server-1\tghcr.io/x/tt-inference-server/vllm:1\t\n"
+                    "tt_studio_backend\tghcr.io/x/tt-studio/backend:1\t\n"))
+            raise AssertionError(joined)
+
+        with patch("subprocess.run", side_effect=fake_run), \
+             patch.object(_cl_rops, "_host_bundle_servers", return_value=[{"repo_id": "ns/host"}]):
+            counts = run._docker_shared_inventory(has_docker_access=True)
+        self.assertEqual(counts, {"model_volumes": 2, "app_volumes": 1,
+                                  "images": 3, "deployments": 1})  # host bundles are this install's own
+
+    def test_zeros_when_docker_is_unavailable(self):
+        with patch("subprocess.run", side_effect=FileNotFoundError("docker")), \
+             patch.object(_cl_rops, "_host_bundle_servers", return_value=[]):
+            self.assertEqual(run._docker_shared_inventory(has_docker_access=True),
+                             {"model_volumes": 0, "app_volumes": 0, "images": 0, "deployments": 0})
 
 
 class CleanupDockerSurfaceTests(unittest.TestCase):
@@ -420,6 +619,24 @@ class CleanupDockerSurfaceTests(unittest.TestCase):
         self.assertEqual(recorded["rm"][:3], ["docker", "rm", "-fv"])
         self.assertEqual(sorted(recorded["rm"][3:]), ["abc", "def"])
 
+    def test_bare_metal_servers_are_stopped_through_their_host(self):
+        # v6 bundle servers run on the host, so docker's sweep never sees them.
+        killed = []
+        with tempfile.TemporaryDirectory() as api_dir:
+            Path(api_dir, "bare_metal.py").write_text(
+                "STOP_GRACE_SECONDS = 0\n"
+                "listings = [[{'pid': 41}, {'pid': 42}], [{'pid': 42}]]\n"
+                "def running_servers():\n"
+                "    return listings.pop(0) if len(listings) > 1 else listings[0]\n"
+            )
+            with patch.object(_cl_rops, "INFERENCE_API_DIR", api_dir), \
+                 patch.object(_cl_rops.os, "kill", side_effect=lambda *a: killed.append(a)), \
+                 patch.object(_cl_rops.time, "sleep"):
+                stopped = run._stop_bare_metal_servers()
+
+        self.assertEqual([pid for pid, _ in killed], [41, 42])
+        self.assertEqual(stopped, 1)  # 42 outlived the stop
+
     def test_remove_tt_studio_network_containers_uses_sudo_without_access(self):
         seen_prefixes = []
 
@@ -515,6 +732,7 @@ class CleanupDockerSurfaceTests(unittest.TestCase):
 
         with patch.object(_cl_runt, "_docker_daemon_status", return_value="ok"), \
              patch.object(_cl_runt, "_remove_tt_studio_network_containers", side_effect=record_deployments), \
+             patch.object(_cl_runt, "_stop_bare_metal_servers", return_value=0), \
              patch.object(_cl_runt, "_remove_marketplace_app_containers", side_effect=record_apps), \
              patch.object(_cl_runt, "run_docker_command", side_effect=record_run_docker), \
              patch.object(_cl_runt, "cleanup_fastapi_server"), \
@@ -631,6 +849,152 @@ class CleanupDockerSurfaceTests(unittest.TestCase):
             "include_docker_control": False,
         }])
         cleanup_docker_control.assert_not_called()
+
+
+class HostBundleDeploymentTests(unittest.TestCase):
+    """--stop leaves model deployments running; its Preserved panel has to name
+    every one, including a v6 community bundle that runs on the host (not in
+    docker) and a v5.1 one whose image is not a tt-inference-server image."""
+
+    SERVER = {"id": "a" * 64, "repo_id": "mando2222/vibethinker-3b-blackhole-v51",
+              "name": "tt-model-vibethinker-default", "pid": 4242, "port": 20001}
+
+    def _api_dir(self, tmp, servers):
+        """An inference-api dir whose bare_metal lists `servers` as running."""
+        Path(tmp, "bare_metal.py").write_text(
+            f"def running_servers():\n    return {servers!r}\n")
+        return tmp
+
+    def _docker_ps(self, rows, returncode=0):
+        def fake_run(cmd, **kwargs):
+            return SimpleNamespace(stdout="".join(f"{r}\n" for r in rows),
+                                   stderr="", returncode=returncode)
+        return patch("subprocess.run", side_effect=fake_run)
+
+    def test_host_run_bundle_is_listed_alongside_docker_deployments(self):
+        with tempfile.TemporaryDirectory() as api:
+            self._api_dir(api, [self.SERVER])
+            with patch.object(_cl_rops, "INFERENCE_API_DIR", api), self._docker_ps(
+                    ["tt-inference-server-ab12\tghcr.io/x/tt-inference-server/vllm:1",
+                     "tt_studio_backend\tghcr.io/x/tt-studio/backend:1"]):
+                names = run._deployed_model_names(True)
+        self.assertEqual(sorted(names), sorted([
+            "tt-inference-server-ab12", "mando2222/vibethinker-3b-blackhole-v51"]))
+
+    def test_host_run_bundle_is_found_even_though_docker_lists_nothing(self):
+        with tempfile.TemporaryDirectory() as api:
+            self._api_dir(api, [self.SERVER])
+            with patch.object(_cl_rops, "INFERENCE_API_DIR", api), self._docker_ps([]):
+                self.assertEqual(run._deployed_model_names(True),
+                                 ["mando2222/vibethinker-3b-blackhole-v51"])
+
+    def test_host_run_bundle_is_found_without_docker_access(self):
+        # It needs no docker, so docker being off-limits must not hide it
+        # behind "left running (not checked)".
+        with tempfile.TemporaryDirectory() as api:
+            self._api_dir(api, [self.SERVER])
+            with patch.object(_cl_rops, "INFERENCE_API_DIR", api):
+                self.assertEqual(run._deployed_model_names(False),
+                                 ["mando2222/vibethinker-3b-blackhole-v51"])
+
+    def test_without_docker_access_and_no_host_bundle_the_answer_is_unknown(self):
+        with tempfile.TemporaryDirectory() as api:
+            self._api_dir(api, [])
+            with patch.object(_cl_rops, "INFERENCE_API_DIR", api):
+                self.assertIsNone(run._deployed_model_names(False))
+
+    def test_nothing_running_is_an_empty_list(self):
+        with tempfile.TemporaryDirectory() as api:
+            self._api_dir(api, [])
+            with patch.object(_cl_rops, "INFERENCE_API_DIR", api), self._docker_ps(
+                    ["tt_studio_backend\tghcr.io/x/tt-studio/backend:1"]):
+                self.assertEqual(run._deployed_model_names(True), [])
+
+    def test_a_broken_bare_metal_module_degrades_to_the_docker_answer(self):
+        with tempfile.TemporaryDirectory() as api:
+            Path(api, "bare_metal.py").write_text("raise RuntimeError('boom')\n")
+            with patch.object(_cl_rops, "INFERENCE_API_DIR", api), self._docker_ps(
+                    ["tt-inference-server-ab12\tghcr.io/x/tt-inference-server/vllm:1"]):
+                self.assertEqual(run._deployed_model_names(True),
+                                 ["tt-inference-server-ab12"])
+
+    def test_container_bundle_is_found_by_its_tt_model_label(self):
+        # v5.1 community containers run an image named after the bundle, so the
+        # image globs miss them; tt-model labels every container it starts.
+        with tempfile.TemporaryDirectory() as api:
+            self._api_dir(api, [])
+            with patch.object(_cl_rops, "INFERENCE_API_DIR", api), self._docker_ps(
+                    ["tt-model-foo-default\ttt-model/foo:abc\tfoo",
+                     "tt_studio_backend\tghcr.io/x/tt-studio/backend:1\t"]):
+                self.assertEqual(run._deployed_model_names(True),
+                                 ["tt-model-foo-default"])
+
+    def _summary(self, daemon, names, access=True):
+        rows = {}
+
+        def kept(title, table_rows, footer):
+            rows.update(dict(table_rows))
+            return "panel"
+
+        with patch.object(_cl_orch, "_docker_daemon_status", return_value=daemon), \
+             patch.object(_cl_orch, "_deployed_model_names", return_value=names), \
+             patch.object(_cl_orch, "kept_panel", side_effect=kept), \
+             patch.object(_cl_orch.console, "print"):
+            _cl_orch._print_preserved_summary(access)
+        return rows["Model deployments"]
+
+    def test_summary_counts_a_host_bundle_even_when_docker_is_down(self):
+        text = self._summary("down", ["mando2222/vibethinker-3b-blackhole-v51"])
+        self.assertIn("1 still running", text)
+        self.assertIn("mando2222/vibethinker-3b-blackhole-v51", text)
+
+    def test_summary_still_says_docker_not_running_when_nothing_is_up(self):
+        self.assertIn("Docker not running", self._summary("down", []))
+        self.assertIn("Docker not running", self._summary("missing", []))
+
+    def test_summary_says_none_running_when_docker_is_up_and_nothing_serves(self):
+        self.assertIn("none running", self._summary("ok", []))
+
+    def test_summary_unknown_when_docker_cannot_be_queried(self):
+        self.assertIn("not checked", self._summary("sudo", None, access=False))
+
+    def test_summary_lists_the_count_when_several_run(self):
+        text = self._summary("ok", ["tt-inference-server-ab12", "org/bundle"])
+        self.assertIn("2 still running", text)
+
+
+class BareMetalLivenessTests(unittest.TestCase):
+    """The record is only trusted while its host process is really alive: a stale
+    state file (crash, reused pid) must not be reported as a running model."""
+
+    def _bare_metal(self):
+        import importlib.util
+        path = Path(_cl_rops.INFERENCE_API_DIR) / "bare_metal.py"
+        spec = importlib.util.spec_from_file_location("bare_metal_under_test", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_live_dummy_host_is_listed_and_a_stale_record_is_not(self):
+        import subprocess as sp
+        import sys
+        bare_metal = self._bare_metal()
+        server_id = "f" * 64
+        host = sp.Popen([sys.executable, "-c", "import time; time.sleep(60)", server_id])
+        try:
+            with tempfile.TemporaryDirectory() as state:
+                Path(state, "live.json").write_text(json.dumps(
+                    {"id": server_id, "repo_id": "ns/live", "pid": host.pid, "port": 1}))
+                # Same pid, different id: a reused pid, not this server's host.
+                Path(state, "reused.json").write_text(json.dumps(
+                    {"id": "0" * 64, "repo_id": "ns/reused", "pid": host.pid, "port": 2}))
+                Path(state, "gone.json").write_text(json.dumps(
+                    {"id": "1" * 64, "repo_id": "ns/gone", "pid": 999999999, "port": 3}))
+                listed = [s["repo_id"] for s in bare_metal.running_servers(Path(state))]
+        finally:
+            host.kill()
+            host.wait()
+        self.assertEqual(listed, ["ns/live"])
 
 
 class TermsAcceptanceGateTests(unittest.TestCase):

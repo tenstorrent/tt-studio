@@ -35,6 +35,20 @@ class TestSetupTtModelManager(unittest.TestCase):
                 patch.object(O, "_install_package", return_value=(installed, "boom")):
             return O.setup_tt_model_manager(self.artifact)
 
+    def test_an_unset_ref_resolves_to_the_default(self):
+        self.override = ""
+        self.assertEqual(O._resolve_ref(), O.MODEL_MANAGER_DEFAULT_REF)
+
+    def test_a_ref_an_older_env_default_shipped_resolves_to_the_current_default(self):
+        """A .env made from an older .env.default must not hold an upgrade back."""
+        for old in O._PREVIOUS_DEFAULT_REFS:
+            self.override = old
+            self.assertEqual(O._resolve_ref(), O.MODEL_MANAGER_DEFAULT_REF)
+
+    def test_a_users_own_ref_wins(self):
+        self.override = " my-branch "
+        self.assertEqual(O._resolve_ref(), "my-branch")
+
     def test_installs_the_pin(self):
         self.assertTrue(self._setup("abc"))
         self.assertEqual(O._installed_ref(self.artifact), "abc")

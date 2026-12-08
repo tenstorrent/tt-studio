@@ -89,6 +89,19 @@ def fetch_bundle(repo_id: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+def bare_metal_servers() -> List[Dict[str, Any]]:
+    """The v6 bundle servers running on the host.
+
+    Raises ``requests.RequestException`` when inference-api cannot be reached or fails, so
+    callers treat that as no evidence rather than as every server gone.
+    """
+    response = requests.get(_url("servers"), timeout=5)
+    if response.status_code == 404:  # an inference-api without the endpoint runs no servers
+        return []
+    response.raise_for_status()
+    return (response.json() or {}).get("servers") or []
+
+
 def get_community_impl(model_id: str, service_port: int = 7000) -> Optional[CommunityModelImpl]:
     """Resolve a community model_id to an impl, or None when it can't be resolved."""
     try:
@@ -191,6 +204,19 @@ def stop_community_deployment(
         return response.json() or {}
     except ValueError:
         return {"status": "error", "message": f"Bad response stopping {repo_id}"}
+
+
+def stop_host_server(server: Dict[str, Any]) -> Optional[str]:
+    """Stop a v6 bundle's host server, which no deployment record leads to.
+
+    A record's launcher reads the bundle off the record; this one reads it off the
+    server. None once it has stopped (tt-model-manager's stop waits for the host to
+    exit, and fails if it does not), otherwise why not.
+    """
+    result = stop_community_deployment(server["repo_id"])
+    if result.get("status") == "success":
+        return None
+    return result.get("message") or f"Could not stop {server['repo_id']}"
 
 
 def cancel_community_deployment(
