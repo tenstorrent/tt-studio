@@ -24,6 +24,7 @@ import {
   type NewsKind,
 } from "@/src/vesper/hooks/use-news";
 import {
+  newestFirst,
   safeExternalUrl,
   summarySegments,
   timeAgo,
@@ -45,8 +46,7 @@ const WHO: { value: Who; label: string }[] = [
 
 const MAX_TOPIC_FILTERS = 10;
 
-const byDate = (a: NewsItem, b: NewsItem) =>
-  (b.date ?? "").localeCompare(a.date ?? "");
+const byDate = (a: NewsItem, b: NewsItem) => newestFirst(a.date, b.date);
 
 /** The feed's light Markdown as text: `code` spans in mono, `**` dropped. */
 function Summary({ text }: { text: string }) {

@@ -41,6 +41,28 @@ export function timeAgo(
   return "just now";
 }
 
+/** A date as a timestamp, or null when it's missing or not a date. */
+function dateMs(value: string | null | undefined) {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/**
+ * Sort comparator for ISO / RFC 3339 dates, newest first. Dates are compared
+ * as instants (so `+02:00` offsets order correctly); missing or unparseable
+ * dates go last.
+ */
+export function newestFirst(
+  a: string | null | undefined,
+  b: string | null | undefined
+) {
+  const x = dateMs(a);
+  const y = dateMs(b);
+  if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
+  return y - x;
+}
+
 /** A feed topic tag as a label: `ai-models` -> `AI models` */
 export function topicLabel(topic: string) {
   const text = topic

@@ -40,7 +40,8 @@ FRESH_SECONDS = 30 * 60
 # again, so an offline box doesn't wait on the timeout for every page load.
 RETRY_SECONDS = 5 * 60
 TIMEOUT_SECONDS = 10
-# Wall-clock limit for one download (the timeout above is per read).
+# Wall-clock limit for one download, from connecting to the last byte (the
+# timeout above is per connect / per read).
 DEADLINE_SECONDS = 30
 # A refresh asked for by the page (?refresh=1) at most this often.
 FORCE_MIN_SECONDS = 60
@@ -323,10 +324,14 @@ def fetch_feed(url: str) -> dict:
     """GET the feed: https only, no redirects, time-limited, size-capped."""
     if not _https(url):
         raise FeedError("The news feed URL must be an https URL.")
+    start = time.monotonic()
+    deadline = start + DEADLINE_SECONDS
+    # Neither the connect nor any single read may outlast the whole budget.
+    timeout = min(TIMEOUT_SECONDS, DEADLINE_SECONDS)
     try:
         with requests.get(
             url,
-            timeout=TIMEOUT_SECONDS,
+            timeout=(timeout, timeout),
             stream=True,
             allow_redirects=False,
             headers={"Accept": "application/feed+json, application/json"},
@@ -336,8 +341,9 @@ def fetch_feed(url: str) -> dict:
             declared = response.headers.get("Content-Length")
             if declared and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
                 raise FeedError("The news feed is too large.")
+            if time.monotonic() > deadline:
+                raise FeedError("The news feed took too long to download.")
             body = bytearray()
-            deadline = time.monotonic() + DEADLINE_SECONDS
             for chunk in response.iter_content(16 * 1024):
                 body.extend(chunk)
                 if len(body) > MAX_BODY_BYTES:
@@ -353,24 +359,33 @@ def fetch_feed(url: str) -> dict:
     return validate_feed(feed)
 
 
-def _save(feed: dict) -> None:
+def _save(feed: dict, url: str) -> None:
     path = cache_file()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(feed))
+        # Remember where the copy came from, so a changed TT_NEWS_FEED_URL
+        # never serves the old source's feed.
+        tmp.write_text(json.dumps({"url": url, "feed": feed}))
         os.replace(tmp, path)
     except OSError as exc:
         logger.warning(f"Couldn't save the news feed copy: {exc}")
 
 
-def _load() -> tuple:
-    """The last good copy on disk and when it was saved, or (None, None)."""
+def _load(url: str) -> tuple:
+    """The last good copy of ``url`` on disk and when it was saved.
+
+    ``(None, None)`` when there is no copy, it's unreadable, or it came from a
+    different feed URL.
+    """
     path = cache_file()
     try:
         if path.stat().st_size > MAX_BODY_BYTES:
             return None, None
-        feed = validate_feed(json.loads(path.read_text()))
+        saved = json.loads(path.read_text())
+        if not isinstance(saved, dict) or saved.get("url") != url:
+            return None, None
+        feed = validate_feed(saved.get("feed"))
         return feed, int(path.stat().st_mtime)
     except (OSError, ValueError, FeedError):
         return None, None
@@ -412,12 +427,12 @@ def _refresh(url: str) -> None:
     try:
         try:
             feed = fetch_feed(url)
-            _save(feed)
+            _save(feed, url)
             payload = _payload(feed, int(time.time()), False, url)
             ok = True
         except FeedError as exc:
             logger.info(f"News feed unavailable: {exc}")
-            feed, updated = _load()
+            feed, updated = _load(url)
             payload = _payload(feed, updated, True, url, str(exc))
             ok = False
     except Exception as exc:  # never leave the refresh marked as running
@@ -455,7 +470,7 @@ def get_news(force: bool = False) -> dict:
         loaded = _state.get("url") == url
     if not loaded:
         # The disk copy (a local read) answers until the first fetch is done.
-        feed, updated = _load()
+        feed, updated = _load(url)
         disk = _payload(feed, updated, False, url)
     now = time.monotonic()
     start = False

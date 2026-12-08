@@ -325,7 +325,9 @@ class FetchAndCacheTests(unittest.TestCase):
         self.assertEqual(self.queued, [])
         self.assertEqual(self.get.call_count, 1)
         _, kwargs = self.get.call_args
-        self.assertEqual(kwargs["timeout"], news.TIMEOUT_SECONDS)
+        self.assertEqual(
+            kwargs["timeout"], (news.TIMEOUT_SECONDS, news.TIMEOUT_SECONDS)
+        )
         self.assertFalse(kwargs["allow_redirects"])
 
     def test_disk_copy_answers_before_the_first_fetch(self):
@@ -425,6 +427,37 @@ class FetchAndCacheTests(unittest.TestCase):
                 news.fetch_feed(news.DEFAULT_FEED_URL)
         self.assertIn("too long", str(ctx.exception))
 
+    def test_deadline_counts_connect_and_header_time(self):
+        clock = [1000.0]
+
+        def slow_connect(*args, **kwargs):
+            clock[0] += news.DEADLINE_SECONDS + 1  # the headers took too long
+            return _response(b"{}")
+
+        self.get.side_effect = slow_connect
+        with patch.object(news.time, "monotonic", side_effect=lambda: clock[0]):
+            with self.assertRaises(news.FeedError) as ctx:
+                news.fetch_feed(news.DEFAULT_FEED_URL)
+        self.assertIn("too long", str(ctx.exception))
+        _, kwargs = self.get.call_args
+        self.assertLessEqual(max(kwargs["timeout"]), news.DEADLINE_SECONDS)
+
+    def test_disk_copy_from_another_feed_url_is_ignored(self):
+        self.get.return_value = _response(self._body())
+        self.news_after_refresh()
+        self.assertIsNotNone(news._load(news.DEFAULT_FEED_URL)[0])
+        mirror = "https://mirror.example/feed.json"
+        with patch.dict(os.environ, {news.FEED_URL_ENV: mirror}):
+            news._clear_cache()
+            self.assertEqual(news._load(mirror), (None, None))
+            self.assertEqual(news.get_news()["items"], [])
+            # and an offline mirror doesn't fall back to the old source's copy
+            self.get.side_effect = requests.ConnectionError("offline")
+            self.run_queued()
+            result = news.get_news()
+        self.assertTrue(result["stale"])
+        self.assertEqual(result["items"], [])
+
     def test_invalid_bodies_are_rejected(self):
         cases = [
             (_response(b"<html>not json</html>"), "The news feed isn't valid JSON."),
@@ -448,7 +481,10 @@ class FetchAndCacheTests(unittest.TestCase):
         path = Path(news.cache_file())
         path.parent.mkdir(parents=True)
         path.write_text("{not json")
-        self.assertEqual(news._load(), (None, None))
+        self.assertEqual(news._load(news.DEFAULT_FEED_URL), (None, None))
+        # a bare feed (no source URL recorded) is ignored too
+        path.write_text(json.dumps(_feed(_item())))
+        self.assertEqual(news._load(news.DEFAULT_FEED_URL), (None, None))
 
 
 if __name__ == "__main__":
