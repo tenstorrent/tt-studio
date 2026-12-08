@@ -38,9 +38,11 @@ _PREVIOUS_VENV = ".venv.previous"
 _DISCARDED_VENV = ".venv.discarded"
 # What inference-api/tt_model_runner.py imports from tt_kernel.
 _REQUIRED_IMPORTS = (
-    "from tt_kernel import container, container_cli, hub, launchers, localdb; "
+    "from tt_kernel import MANIFEST_NAME, container, container_cli, hub, launchers, localdb; "
+    "from tt_kernel.cli import SERVE_PID_FILE; "
     "from tt_kernel.container_manifest import hardware_chip_count, parse_mesh_device; "
-    "from tt_kernel.launchers import KINDS"
+    "from tt_kernel.launchers import KINDS; "
+    "from tt_kernel.manifest import THIN_KINDS, Manifest"
 )
 # TT_MODEL_MANAGER_PYTHON, until setup finds it unusable and installs our own instead.
 _external_python = EXTERNAL_MODEL_MANAGER_PYTHON
