@@ -32,6 +32,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import bare_metal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
@@ -245,28 +246,44 @@ def stop_bundle(repo_id: str, profile: Optional[str] = None) -> Dict[str, Any]:
 
 
 def cancel_serve(job_id: str) -> bool:
-    """End a community serve still in flight, and its container if it got one.
+    """End a community serve, whatever it has started by now.
 
-    False when ``job_id`` is no running community serve. Raises HTTPException when the
-    container could not be stopped, since it then still holds its chips.
+    A serve still in flight is stopped and so is its container. A v6 bundle's server
+    runs on the host in a session of its own, which killing the runner does not reach,
+    and it may have been started by a deploy that has since finished, so the servers
+    the job started are stopped by its id too. Chips and port are free once this returns.
+
+    False when ``job_id`` is no running serve and started no server. Raises
+    HTTPException when something could not be stopped, since it then still holds its chips.
     """
     with _serves_lock:
         serve = _serves.get(job_id)
-        if serve is None:
-            return False
-        serve["cancelled"] = True
-        process = serve["process"]
+        process = None
+        if serve is not None:
+            serve["cancelled"] = True
+            process = serve["process"]
+    if process is not None:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(process.pid, sig)
+                process.wait(timeout=30)
+                break
+            except ProcessLookupError:
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    # After the runner is gone, so it cannot start one more. A host it left waiting to
+    # be committed stands down by itself; one already running is ended here.
+    servers = bare_metal.servers_for_job(job_id)
+    if servers and not bare_metal.stop_servers(servers):
+        raise HTTPException(
+            status_code=500,
+            detail=f"the server started by job {job_id} did not stop; it still holds its chips",
+        )
+    if serve is None:
+        return bool(servers)
     if process is None:
         return True  # the runner never starts once the job is flagged
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(process.pid, sig)
-            process.wait(timeout=30)
-            break
-        except ProcessLookupError:
-            break
-        except subprocess.TimeoutExpired:
-            continue
     request = serve["request"]
     try:
         stop_bundle(request.repo_id, request.profile)
@@ -348,7 +365,11 @@ def create_community_router(
     @router.get("/models/{repo_id:path}")
     async def community_model(repo_id: str):
         """Deployable metadata for one bundle: profiles, mesh, chips, weights, engine."""
-        return await asyncio.to_thread(_run_query, ["inspect", repo_id])
+        catalog = _catalog_path()
+        args = ["inspect", repo_id, "--catalog", catalog]
+        if catalog != str(_CATALOG_BUNDLED) and _CATALOG_BUNDLED.exists():
+            args += ["--previous", str(_CATALOG_BUNDLED)]
+        return await asyncio.to_thread(_run_query, args)
 
     @router.post("/run")
     async def community_run(request: CommunityRunRequest):
@@ -392,6 +413,11 @@ def create_community_router(
             "message": f"Deployment of {request.repo_id} started",
         }
 
+    @router.get("/servers")
+    async def community_servers():
+        """The v6 bundle servers TT Studio runs on the host, in place of containers."""
+        return {"servers": await asyncio.to_thread(bare_metal.running_servers)}
+
     @router.post("/stop")
     async def community_stop(request: CommunityStopRequest):
         """Stop through tt-model-manager so the mesh is closed (and reset) properly."""
@@ -399,7 +425,8 @@ def create_community_router(
 
     def _drive_serve(job_id: str, request: CommunityRunRequest) -> None:
         """Stream the runner's NDJSON into the shared job stores."""
-        args = ["serve", request.repo_id]
+        # The job id lets a v6 bundle's host record which deploy started it.
+        args = ["serve", request.repo_id, "--job-id", job_id]
         if request.profile:
             args += ["--profile", request.profile]
         if request.service_port:
@@ -463,7 +490,9 @@ def create_community_router(
                     container_name = event.get("container_name")
                     fields = {}
                     if log_path and container_name:
-                        follow_container_log(container_name, log_path)
+                        # A bare-metal server already writes to the deploy log.
+                        if not event.get("bare_metal"):
+                            follow_container_log(container_name, log_path)
                         fields["docker_log_file_path"] = str(log_path)
                     _set_progress(
                         job_id,

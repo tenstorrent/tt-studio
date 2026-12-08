@@ -16,6 +16,7 @@ import time
 import datetime
 import json
 import jwt
+from collections import deque
 
 from rest_framework import status
 from rest_framework.views import APIView
@@ -133,7 +134,6 @@ from model_control.model_utils import (
     auth_headers,
     _vllm_client,
     get_deploy_cache,
-    get_model_name_from_container,
     get_max_tokens_limit,
     messages_to_prompt,
     stream_response_from_external_api,
@@ -188,12 +188,13 @@ class InferenceView(View):
     async def post(self, request, *args, **kwargs):
         data = json.loads(request.body)
         logger.info(f"InferenceView data:={data}")
-        serializer = InferenceSerializer(data=data)
+        deploy_cache = await asyncio.to_thread(get_deploy_cache)
+        serializer = InferenceSerializer(data=data, context={"deploy_cache": deploy_cache})
         if not serializer.is_valid():
             return JsonResponse(serializer.errors, status=400)
 
         deploy_id = data.pop("deploy_id")
-        deploy = get_deploy_cache()[deploy_id]
+        deploy = deploy_cache[deploy_id]
         # A registered container whose model we could not identify has no known
         # request shape — never guess one at it.
         if getattr(deploy.get("model_impl"), "model_type", None) == ModelTypes.UNKNOWN:
@@ -205,9 +206,9 @@ class InferenceView(View):
         auth_token = token_for(deploy.get("jwt_secret"))
         logger.info(f"internal_url:= {internal_url}")
         logger.info(f"using vllm model:= {deploy['model_impl'].model_name}")
-        data["model"] = deploy.get("cached_model_name") or get_model_name_from_container(
-            deploy["internal_url"], fallback=deploy["model_impl"].hf_model_id, auth_token=auth_token
-        )
+        impl = deploy.get("model_impl")
+        fallback_model = getattr(impl, "hf_model_id", None) or getattr(impl, "model_name", None)
+        data["model"] = deploy.get("cached_model_name") or fallback_model
 
         # Clamp max_tokens to 75% of the model's context window so there is
         # always headroom for input tokens (conversation history, system prompt, etc).
@@ -262,14 +263,13 @@ class AgentView(View):
         deploy_id = data.get("deploy_id", "")
         logger.info(f"Deploy ID: {deploy_id}")
 
-        deploy_cache = get_deploy_cache()
+        deploy_cache = await asyncio.to_thread(get_deploy_cache)
         if deploy_id and deploy_id in deploy_cache:
             deploy = deploy_cache[deploy_id]
             logger.info(f"using vllm model:= {deploy['model_impl'].model_name}")
-            data["model"] = deploy.get("cached_model_name") or get_model_name_from_container(
-                deploy["internal_url"], fallback=deploy["model_impl"].hf_model_id,
-                auth_token=token_for(deploy.get("jwt_secret"))
-            )
+            impl = deploy.get("model_impl")
+            fallback_model = getattr(impl, "hf_model_id", None) or getattr(impl, "model_name", None)
+            data["model"] = deploy.get("cached_model_name") or fallback_model
         else:
             logger.info("No valid deployment found, proceeding with agent-only mode (cloud LLM)")
             data.pop("deploy_id", None)
@@ -1474,6 +1474,65 @@ class OpenAIAudioTranscriptionsView(APIView):
         )
 
 
+def _bare_metal_log_path(container_id):
+    """The deploy log a v6 bundle's host server writes to; None for a container."""
+    from docker_control.models import ModelDeployment
+    from docker_control.tt_model_client import bare_metal_servers
+
+    deployment = ModelDeployment.objects.filter(container_id=container_id).first()
+    if not (deployment and deployment.community_model_id and deployment.workflow_log_path
+            and os.path.isfile(deployment.workflow_log_path)):
+        return None
+    try:
+        servers = bare_metal_servers()
+    except requests.RequestException:
+        return None
+    if not any(server["id"] == container_id for server in servers):
+        return None
+    return deployment.workflow_log_path
+
+
+def _log_line_type(line):
+    """docker-control-service's classification of a container log line."""
+    upper = line.upper()
+    for kind, words in (("error", ("ERROR", "EXCEPTION", "FAILED", "FATAL")),
+                        ("warning", ("WARNING", "WARN")),
+                        ("event", ("INFO", "STARTED", "LISTENING", "READY"))):
+        if any(word in upper for word in words):
+            return kind
+    return "log"
+
+
+async def _follow_log(container_id, path, tail=100):
+    """The docker log stream's SSE events for a host server's log, until it exits."""
+    from model_control.log_classifier import _is_noise_line
+
+    yield "retry: 1000\n\n"
+    partial, polls = "", 0
+    with open(path, errors="replace") as handle:
+        lines = list(deque(handle, maxlen=tail))
+        while True:
+            for line in lines:
+                if not line.endswith("\n"):
+                    partial += line
+                    continue
+                line, partial = (partial + line).rstrip("\r\n"), ""
+                if line and not _is_noise_line(line):
+                    event = {
+                        "type": _log_line_type(line),
+                        "message": line,
+                        "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "raw": True,
+                    }
+                    yield f"data: {json.dumps(event)}\n\n"
+            await asyncio.sleep(0.5)
+            lines, polls = handle.readlines(), polls + 1
+            if not lines and polls % 10 == 0 and not await asyncio.to_thread(
+                _bare_metal_log_path, container_id
+            ):
+                return
+
+
 class ContainerLogsView(View):
     # Define event detection configuration before the get method
     SIMPLE_EVENT_KEYWORDS = [
@@ -1546,6 +1605,16 @@ class ContainerLogsView(View):
     async def get(self, request, container_id, *args, **kwargs):
         """Stream logs from a Docker container using Server-Sent Events via docker-control-service"""
         logger.info(f"ContainerLogsView received request for container_id: {container_id}")
+
+        log_path = await asyncio.to_thread(_bare_metal_log_path, container_id)
+        if log_path:
+            response = StreamingHttpResponse(
+                _follow_log(container_id, log_path),
+                content_type="text/event-stream",
+            )
+            response["Cache-Control"] = "no-cache, no-transform"
+            response["X-Accel-Buffering"] = "no"
+            return response
 
         try:
             logger.info("Getting docker-control-service client")
@@ -2043,9 +2112,9 @@ class OpenAIChatCompletionsView(View):
 
         internal_url = "http://" + deploy["internal_url"]
         auth_token = token_for(deploy.get("jwt_secret"))
-        data["model"] = deploy.get("cached_model_name") or get_model_name_from_container(
-            deploy["internal_url"], fallback=deploy["model_impl"].hf_model_id, auth_token=auth_token
-        )
+        impl = deploy.get("model_impl")
+        fallback_model = getattr(impl, "hf_model_id", None) or getattr(impl, "model_name", None)
+        data["model"] = deploy.get("cached_model_name") or fallback_model
 
         # Clamp max_tokens to 75% of the context window (same policy as InferenceView).
         raw_limit = deploy.get("max_model_len") or get_max_tokens_limit(

@@ -10,6 +10,8 @@ an error event whose message has to reach the user intact.
 
 import asyncio
 import json
+import re
+import socket
 import subprocess
 import sys
 import threading
@@ -22,6 +24,7 @@ from fastapi import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import bare_metal  # noqa: E402
 import community  # noqa: E402
 
 _is_verified_bundle = community.is_verified_bundle
@@ -93,12 +96,38 @@ class TestRouter:
             "/community/models",
             "/community/models/{repo_id:path}",
             "/community/run",
+            "/community/servers",
             "/community/stop",
         }
 
     def test_run_request_does_not_wait_for_ready_by_default(self):
         request = community.CommunityRunRequest(repo_id="ns/name")
         assert request.wait_ready is False
+
+    def test_inspect_route_passes_catalog_and_bundled_fallbacks(self, monkeypatch, tmp_path):
+        enriched = tmp_path / "community_catalog_enriched.json"
+        bundled = tmp_path / "community_catalog_bundled.json"
+        enriched.write_text("{}")
+        bundled.write_text("{}")
+        monkeypatch.setattr(community, "_CATALOG_LOCAL", enriched)
+        monkeypatch.setattr(community, "_CATALOG_BUNDLED", bundled)
+        recorded = []
+        monkeypatch.setattr(
+            community, "_run_query",
+            lambda args: recorded.append(args) or {"event": "bundle", "task": "text-to-image"},
+        )
+        router = community.create_community_router(
+            progress_store={}, log_store={}, progress_lock=threading.Lock(),
+            max_log_messages=10,
+        )
+        route = next(r for r in router.routes if r.path == "/community/models/{repo_id:path}")
+        result = asyncio.run(route.endpoint("changh95/qwen-image-2.1-p150"))
+        assert result["task"] == "text-to-image"
+        assert recorded == [[
+            "inspect", "changh95/qwen-image-2.1-p150",
+            "--catalog", str(enriched),
+            "--previous", str(bundled),
+        ]]
 
 
 class TestDriveServe:
@@ -191,6 +220,13 @@ print(json.dumps({"event": "result", "status": "success"}), flush=True)
         # tt-model's own spelling: one comma-separated --device-id.
         assert argv[argv.index("--device-id") + 1] == "2,3"
 
+    def test_the_runner_is_told_which_job_it_serves(self, tmp_path, monkeypatch):
+        argv = self._serve_argv(
+            tmp_path, monkeypatch, community.CommunityRunRequest(repo_id="ns/name")
+        )
+        # So a v6 bundle's host can record it, and a cancel of the job can find the host.
+        assert re.fullmatch(r"[0-9a-f]{8}", argv[argv.index("--job-id") + 1])
+
     def test_no_wait_ready_means_no_boot_watch(self, tmp_path, monkeypatch):
         argv = self._serve_argv(
             tmp_path, monkeypatch, community.CommunityRunRequest(repo_id="ns/name")
@@ -280,6 +316,124 @@ time.sleep(60)
         assert not (tmp_path / "stub_runner.py.argv.json").exists()
         assert job_id not in community._serves
         assert progress_store[job_id]["status"] == "starting"
+
+
+class TestCancelHostedServer:
+    """A v6 bundle's server runs on the host, in a session of its own that a cancel of
+    the runner does not reach. Cancelling the deploy has to end it wherever the deploy
+    had got to, including once it had finished."""
+
+    # Stands in for tt_model_runner's _serve_thin: starts a real host with a long-lived
+    # fake engine, waits for it to be listed, then commits it (or, for HANG, never does).
+    RUNNER = """
+import json, pathlib, subprocess, sys, time
+sys.path.insert(0, {api_dir!r})
+import bare_metal
+
+state_dir = pathlib.Path({state_dir!r})
+
+argv = sys.argv[1:]
+if argv[0] == "stop":
+    print(json.dumps({{"event": "result", "status": "success"}}), flush=True)
+    sys.exit(0)
+job_id = argv[argv.index("--job-id") + 1]
+engine = "import pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text('ran'); time.sleep(300)"
+host = subprocess.Popen([
+    sys.executable, bare_metal.__file__, "--id", "s" + job_id, "--repo-id", "ns/m",
+    "--name", "m", "--port", {port!r}, "--engine-port", "1", "--job-id", job_id,
+    "--await-commit", "--state-dir", str(state_dir),
+    "--", sys.executable, "-c", engine, {marker!r},
+], stdin=subprocess.PIPE, stdout=sys.stderr, stderr=subprocess.STDOUT, start_new_session=True)
+while not bare_metal.servers_for_job(job_id, state_dir):
+    time.sleep(0.05)
+print(json.dumps({{"event": "stage", "stage": "container_setup", "progress": 60, "message": "listed"}}), flush=True)
+if {hang!r}:
+    time.sleep(60)
+host.stdin.write(bare_metal.COMMIT)
+host.stdin.close()
+ev = {{"container_name": "m", "container_id": "s" + job_id, "port": 1}}
+print(json.dumps({{"event": "started", "bare_metal": True, **ev}}), flush=True)
+print(json.dumps({{"event": "result", "status": "success", **ev}}), flush=True)
+"""
+
+    @pytest.fixture
+    def deploy(self, tmp_path, monkeypatch):
+        state_dir = tmp_path / "servers"
+        marker = tmp_path / "engine-ran"
+        monkeypatch.setattr(bare_metal, "STATE_DIR", state_dir)
+        monkeypatch.setattr(community, "runner_python", lambda: sys.executable)
+        progress_store: dict = {}
+        router = community.create_community_router(
+            progress_store=progress_store, log_store={}, progress_lock=threading.Lock(),
+            max_log_messages=50,
+        )
+        started = []
+
+        def go(hang=False):
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = str(sock.getsockname()[1])
+            runner = tmp_path / "stub_runner.py"
+            runner.write_text(self.RUNNER.format(
+                api_dir=str(Path(__file__).resolve().parent.parent), port=port,
+                state_dir=str(state_dir), marker=str(marker), hang=hang,
+            ))
+            monkeypatch.setattr(community, "RUNNER", str(runner))
+            job_id = asyncio.run(_run_route(router).endpoint(
+                community.CommunityRunRequest(repo_id="ns/m")
+            ))["job_id"]
+            started.append(job_id)
+            return job_id, progress_store
+
+        yield go, state_dir, marker
+        for job_id in started:  # whatever a failing test left running
+            for server in bare_metal.servers_for_job(job_id, state_dir):
+                bare_metal.stop_servers([server], timeout=10, state_dir=state_dir)
+
+    @staticmethod
+    def _wait(predicate, timeout=15):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def test_a_cancel_once_the_deploy_finished_stops_the_server_it_started(self, deploy):
+        go, state_dir, marker = deploy
+        job_id, progress = go()
+        assert self._wait(lambda: progress[job_id].get("status") == "completed")
+        assert self._wait(marker.exists)  # the engine is up, and the job long since popped
+        assert job_id not in community._serves
+
+        assert community.cancel_serve(job_id) is True
+
+        assert bare_metal.running_servers(state_dir) == []
+        assert list(state_dir.glob("*.json")) == []
+
+    def test_a_cancel_before_the_engine_is_committed_leaves_no_engine(self, deploy):
+        go, state_dir, marker = deploy
+        job_id, progress = go(hang=True)
+        assert self._wait(lambda: progress[job_id].get("progress") == 60)  # host listed
+
+        assert community.cancel_serve(job_id) is True
+
+        assert self._wait(lambda: bare_metal.running_servers(state_dir) == [])
+        time.sleep(0.5)
+        assert not marker.exists()
+
+    def test_a_server_that_will_not_stop_fails_the_cancel(self, monkeypatch):
+        server = {"id": "a", "pid": 42, "job_id": "job9"}
+        monkeypatch.setattr(bare_metal, "servers_for_job", lambda job_id, state_dir=None: [server])
+        monkeypatch.setattr(bare_metal, "stop_servers", lambda servers, **kw: False)
+        with pytest.raises(HTTPException) as failed:
+            community.cancel_serve("job9")
+        # Still running, so still holding its chips: the caller must not report it gone.
+        assert failed.value.status_code == 500
+
+    def test_a_finished_job_with_nothing_running_is_not_a_community_serve(self, monkeypatch):
+        monkeypatch.setattr(bare_metal, "servers_for_job", lambda job_id, state_dir=None: [])
+        assert community.cancel_serve("job9") is False
 
 
 class _NoStart:

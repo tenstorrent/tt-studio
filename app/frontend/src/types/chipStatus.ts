@@ -7,14 +7,23 @@
 /** Status values returned for an individual chip slot. */
 export type ChipSlotStatus = "available" | "occupied";
 
+/**
+ * Who holds an occupied slot: a deployment TT-Studio made, or a running
+ * container it didn't start (another launcher, a manual `docker run`, ...).
+ * Only external occupants are marked; the backend leaves it unset otherwise.
+ */
+export type ChipSlotSource = "managed" | "external";
+
 /** Runtime occupancy information for one chip slot. */
 export interface ChipStatusSlot {
   slot_id: number;
   status: ChipSlotStatus;
+  /** The deployed model, or for an external occupant its container name */
   model_name?: string;
   port?: number;
   deployment_id?: number;
   is_multi_chip?: boolean;
+  source?: ChipSlotSource;
 }
 
 /** Response shape returned by /docker-api/chip-status/. */

@@ -78,9 +78,20 @@ def _write_stamp(artifact_dir, ref):
         json.dump({"ref": ref, "repo": MODEL_MANAGER_REPO_URL}, handle, indent=2)
 
 
+# Refs .env.default used to ship. A .env created from an older .env.default still
+# carries one, and would otherwise hold an upgraded install on it.
+_PREVIOUS_DEFAULT_REFS = frozenset({"f14f5a87b690e3adadfb15633a84978014133c58"})
+
+
 def _resolve_ref():
-    """The pinned ref: a tag, branch, or commit SHA of tt-model-manager."""
-    return (get_env_var("TT_MODEL_MANAGER_REF") or "").strip() or MODEL_MANAGER_DEFAULT_REF
+    """The pinned ref: a tag, branch, or commit SHA of tt-model-manager.
+
+    A ref .env.default used to ship counts as unset, so an upgrade moves to the new
+    default; any other value in .env is the user's own pin and wins."""
+    ref = (get_env_var("TT_MODEL_MANAGER_REF") or "").strip()
+    if not ref or ref in _PREVIOUS_DEFAULT_REFS:
+        return MODEL_MANAGER_DEFAULT_REF
+    return ref
 
 
 def _create_venv(venv_dir):
