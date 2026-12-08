@@ -13,7 +13,7 @@ import {
 } from "@/src/utils/deviceFit";
 import type { DeployRequest } from "./hooks/use-deploy-model";
 import type { CatalogCardTag } from "./components/catalog-card";
-import type { CatalogModel } from "@/src/vesper/types";
+import type { CatalogModel, DeploymentItem } from "@/src/vesper/types";
 import {
   getModelTask,
   getVerification,
@@ -172,6 +172,25 @@ export function getDeployability(
           totalSlots
         ),
     devices,
+  };
+}
+
+/**
+ * What choosing a catalog model does: follow its deploy already in flight, or
+ * start one, which is only offered when a deploy would fit on the free devices.
+ * Shared by the catalog cards and the Hugging Face lookup so both agree.
+ */
+export function getCatalogAction(
+  model: CatalogModel,
+  chipStatus: ChipStatus | null,
+  inFlight: DeploymentItem | undefined
+) {
+  const deployability = getDeployability(model, chipStatus);
+  return {
+    inFlight,
+    devices: deployability.devices,
+    disabled: !inFlight && !deployability.fits,
+    disabledReason: inFlight ? null : deployability.reason,
   };
 }
 

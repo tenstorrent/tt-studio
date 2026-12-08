@@ -30,10 +30,12 @@ from .views import (
     RegisterExternalModelView,
     AvailableDevicesView,
     DetectModelFromLogsView,
+    HfLookupView,
 )
 
 urlpatterns = [
     path("get_containers/", views.ContainersView.as_view()),
+    path("hf-lookup/", views.HfLookupView.as_view(), name="hf-lookup"),
     path("deploy/", views.DeployView.as_view()),
     path("deploy/progress/<str:job_id>/", views.DeploymentProgressView.as_view(), name="deployment-progress"),
     path("deploy/logs/<str:job_id>/", views.DeploymentLogsView.as_view(), name="deployment-logs"),
@@ -53,6 +55,7 @@ urlpatterns = [
     path("board-info/", views.BoardInfoView.as_view(), name="board-info"),
     path("service-logs/", views.DockerServiceLogsView.as_view(), name="docker-service-logs"),
     path("container-events/", views.ContainerEventsView.as_view(), name="container-events"),
+    path("events/", views.NotificationEventsView.as_view(), name="notification-events"),
     path("deployment-history/", views.DeploymentHistoryView.as_view(), name="deployment-history"),
     path("workflow-logs/<int:deployment_id>/", views.WorkflowLogStreamView.as_view(), name="workflow-logs"),
     path("discover-containers/", views.DiscoverContainersView.as_view(), name="discover-containers"),

@@ -67,6 +67,7 @@ import VideoGenPage from "../pages/VideoGenPage";
 import TrainingPage from "../pages/TrainingPage";
 import TrainingJobDetailPage from "../pages/TrainingJobDetailPage";
 import AppsPage from "../pages/AppsPage";
+import WhatsNewPage from "@/src/vesper/pages/whats-new";
 
 // Define route configuration type
 export interface RouteConfig {
@@ -85,6 +86,7 @@ export const DEPLOYMENTS_PATH = "/models-deployed";
 export const DEPLOYMENT_HISTORY_PATH = "/deployment-history";
 export const KNOWLEDGE_BASE_PATH = "/rag-management";
 export const SETTINGS_PATH = "/settings";
+export const WHATS_NEW_PATH = "/whats-new";
 export const REGISTER_MODEL_PATH = "/register-model";
 
 // Function to generate routes based on environment variables
@@ -231,6 +233,12 @@ export const getRoutes = (): RouteConfig[] => {
       condition: true,
       hideHeader: true,
       hideSidebar: true,
+    },
+    {
+      path: WHATS_NEW_PATH,
+      element: <WhatsNewPage />,
+      condition: true,
+      title: "What's new",
     },
     {
       path: SETTINGS_PATH,

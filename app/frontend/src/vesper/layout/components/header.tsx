@@ -10,6 +10,7 @@ import { Tooltip } from "@tenstorrent/vesper/tooltip";
 import { cn } from "@/src/lib/utils";
 import { useDeviceState } from "@/src/hooks/useDeviceState";
 import { ResetHardwareModal } from "@/src/vesper/components/reset-hardware-modal";
+import { NotificationBell } from "./notification-bell";
 
 /** What the reset button's dot says about the board, if anything. */
 function useBoardAlert(): { label: string; tone: "error" | "progress" } | null {
@@ -41,6 +42,7 @@ export function Header({ title }: { title?: string }) {
         </Typography>
       )}
       <div className="ml-auto flex items-center gap-vesper-8">
+        <NotificationBell />
         <span className="relative inline-flex">
           <Tooltip content={resetLabel} side="bottom">
             <IconButton

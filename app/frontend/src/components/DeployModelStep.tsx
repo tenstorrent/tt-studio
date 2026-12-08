@@ -153,7 +153,8 @@ export function DeployModelStep({
       occupiedSlots: occupied.length,
       occupants: Array.from(groups.entries()).map(([key, g]) => {
         const sorted = g.slots.slice().sort((a, b) => a - b);
-        const wholeBoard = sorted.length >= Math.min(4, chipStatus.total_slots);
+        const wholeBoard =
+          chipStatus.total_slots > 0 && sorted.length >= chipStatus.total_slots;
         const devices = wholeBoard
           ? `all ${sorted.length} devices`
           : `device${sorted.length > 1 ? "s" : ""} ${sorted.join(", ")}`;
@@ -239,7 +240,7 @@ export function DeployModelStep({
 
   const isMultiModel = (chipsRequired ?? 1) > 1;
   const needsWholeBoard = isMultiModel && !usesCardGroup;
-  const fullBoardMax = Math.min(4, slotInfo.totalSlots || 1);
+  const fullBoardMax = slotInfo.totalSlots || 1;
   // placementBlocked: the parent already determined no valid configuration is free.
   // Otherwise: a full-board model needs slots 0..3 free, a card group enough free
   // slots, a single-device model any free slot.

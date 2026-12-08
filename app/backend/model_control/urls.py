@@ -6,12 +6,18 @@
 from django.urls import path
 from . import views
 from .pipeline_views import VoicePipelineView
+from . import research_views
 
 urlpatterns = [
     path("inference/", views.InferenceView.as_view()),
     path("agent/", views.AgentView.as_view()),
     path("agent/status/", views.AgentStatusView.as_view()),
     path("agent/auth-token/", views.AgentAuthTokenView.as_view()),
+    # Deep research in Chat (research.py)
+    path("research/", research_views.ResearchJobsView.as_view()),
+    path("research/status/", research_views.ResearchStatusView.as_view()),
+    path("research/<str:job_id>/", research_views.ResearchJobView.as_view()),
+    path("research/<str:job_id>/stop/", research_views.ResearchStopView.as_view()),
     path("deployed/", views.DeployedModelsView.as_view()),
     path("model_weights/", views.ModelWeightsView.as_view()),
     path("image-generation/", views.ImageGenerationInferenceView.as_view()),
@@ -43,6 +49,9 @@ urlpatterns = [
     path("openai/v1/audio/speech", views.OpenAIAudioSpeechView.as_view()),
     path("openai/v1/audio/transcriptions", views.OpenAIAudioTranscriptionsView.as_view()),
     path("coding-agents/", views.CodingAgentsView.as_view()),
+    # Per-app API keys for the OpenAI-compatible endpoint above
+    path("app-keys/", views.AppKeysView.as_view()),
+    path("app-keys/<str:key_id>/", views.AppKeyDetailView.as_view()),
     # App marketplace — companion apps wired to the same gateway
     path("marketplace/apps/", views.MarketplaceAppsView.as_view()),
     path("marketplace/apps/<str:app_id>/launch/", views.MarketplaceLaunchView.as_view()),

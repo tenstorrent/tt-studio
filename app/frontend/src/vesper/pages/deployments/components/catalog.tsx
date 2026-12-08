@@ -3,7 +3,8 @@
 
 import { useMemo, useState } from "react";
 import { Admonition } from "@tenstorrent/vesper/admonition";
-import { AI } from "@tenstorrent/vesper/icons";
+import { Button } from "@tenstorrent/vesper/button";
+import { AI, Link } from "@tenstorrent/vesper/icons";
 import { Skeleton } from "@tenstorrent/vesper/skeleton";
 import { Toggle } from "@tenstorrent/vesper/toggle";
 import { Typography } from "@tenstorrent/vesper/typography";
@@ -16,14 +17,15 @@ import { getModelTask } from "@/src/vesper/utils/models";
 import {
   applyCatalogFilters,
   DEFAULT_FILTERS,
+  getCatalogAction,
   getCompatibleModels,
-  getDeployability,
   getModelTags,
   type CatalogFilters,
 } from "../utils";
 import { getVoiceAgentAvailability } from "../solutions";
 import { CatalogCard } from "./catalog-card";
 import { CatalogFiltersButton } from "./catalog-filters";
+import { HfLookupModal } from "./hf-lookup-modal";
 
 export type CatalogTab = "models" | "solutions";
 
@@ -52,6 +54,7 @@ export function Catalog({
   const catalog = useModelCatalog();
   const { chipStatus } = useChipStatus();
   const [filters, setFilters] = useState<CatalogFilters>(DEFAULT_FILTERS);
+  const [hfLookupOpen, setHfLookupOpen] = useState(false);
 
   const compatible = useMemo(
     () => getCompatibleModels(catalog.data ?? []),
@@ -100,13 +103,32 @@ export function Catalog({
           onValueChange={(value) => onTabChange(value as CatalogTab)}
         />
         {tab === "models" && (
-          <CatalogFiltersButton
-            filters={filters}
-            onChange={setFilters}
-            tasks={tasks}
-          />
+          <div className="flex items-center gap-vesper-3">
+            <Button
+              size="sm"
+              variant="subtle"
+              iconLeft={<Link />}
+              className="whitespace-nowrap"
+              onClick={() => setHfLookupOpen(true)}
+            >
+              From Hugging Face
+            </Button>
+            <CatalogFiltersButton
+              filters={filters}
+              onChange={setFilters}
+              tasks={tasks}
+            />
+          </div>
         )}
       </div>
+      <HfLookupModal
+        open={hfLookupOpen}
+        onOpenChange={setHfLookupOpen}
+        chipStatus={chipStatus}
+        inFlightByModel={inFlightByModel}
+        onSelectModel={onSelectModel}
+        onSelectDeployment={onSelectDeployment}
+      />
 
       {tab === "models" && loading && (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(17rem,1fr))] gap-vesper-6">
@@ -132,13 +154,16 @@ export function Catalog({
       {showModels && filtered.length > 0 && (
         <ul className="grid grid-cols-[repeat(auto-fill,minmax(17rem,1fr))] gap-vesper-6">
           {filtered.map((model) => {
-            const inFlight = inFlightByModel.get(model.id);
-            const deployability = getDeployability(model, chipStatus);
+            const action = getCatalogAction(
+              model,
+              chipStatus,
+              inFlightByModel.get(model.id)
+            );
             return (
               <li key={model.id}>
                 <CatalogCard
                   task={getModelTask(model)}
-                  devices={deployability.devices}
+                  devices={action.devices}
                   icon={
                     <ModelLogo
                       hfModelId={model.hf_model_id}
@@ -148,12 +173,12 @@ export function Catalog({
                   }
                   name={model.name}
                   tags={getModelTags(model)}
-                  status={inFlight ? "Deploying" : undefined}
-                  disabled={!inFlight && !deployability.fits}
-                  disabledReason={deployability.reason}
+                  status={action.inFlight ? "Deploying" : undefined}
+                  disabled={action.disabled}
+                  disabledReason={action.disabledReason}
                   onSelect={() =>
-                    inFlight
-                      ? onSelectDeployment(inFlight)
+                    action.inFlight
+                      ? onSelectDeployment(action.inFlight)
                       : onSelectModel(model)
                   }
                 />

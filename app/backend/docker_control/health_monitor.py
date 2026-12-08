@@ -47,6 +47,15 @@ def _record_unexpected_death(deployment, status: str, exit_code: Optional[int] =
     container itself is removed.
     """
     from docker_control.deployment_sync import _classify_failure
+    from docker_control.notifications import notify_unexpected_stop
+
+    # The user may have pressed Stop since this poll read the record. Their stop
+    # wins: leave the record as Stop wrote it rather than saving this stale copy
+    # over it, and don't announce it as a crash.
+    latest = ModelDeployment.objects.filter(id=deployment.id).first()
+    if latest and latest.stopped_by_user:
+        logger.info(f"{deployment.container_name} was stopped by the user; not recording a crash")
+        return
 
     deployment.status = status
     deployment.stopped_at = timezone.now()
@@ -58,6 +67,7 @@ def _record_unexpected_death(deployment, status: str, exit_code: Optional[int] =
         deployment.failure_reason = reason
         deployment.failure_message = message
     deployment.save()
+    notify_unexpected_stop(deployment)
 
 
 # Docker states that mean the container is finished. Only these clear it away: any
@@ -143,6 +153,8 @@ def _cleanup_stale_starting_records():
         pending_cutoff = now - timezone.timedelta(minutes=10)
         jobid_cutoff = now - timezone.timedelta(minutes=35)
 
+        from docker_control.notifications import notify_model_failed
+
         starting_deployments = ModelDeployment.objects.filter(status="starting")
         for dep in starting_deployments:
             if dep.deployed_at is None:
@@ -158,6 +170,7 @@ def _cleanup_stale_starting_records():
                     dep.status = "failed"
                     dep.stopped_at = now
                     dep.save()
+                    notify_model_failed(dep, "Timed out while starting.")
             else:
                 # FastAPI job_id record that the sync thread did not resolve —
                 # mark failed after 35 minutes and stop the container if it exists.
@@ -177,6 +190,7 @@ def _cleanup_stale_starting_records():
                     dep.status = "failed"
                     dep.stopped_at = now
                     dep.save()
+                    notify_model_failed(dep, "Timed out while starting.")
     except Exception as e:
         logger.error(f"Error cleaning up stale starting records: {e}")
 
@@ -295,7 +309,6 @@ def check_container_health():
                     if actual_status in _FINISHED_STATES:
                         _remove_dead_container_in_background(deployment)
 
-                    # TODO: Emit event for frontend notification
                     logger.info(f"Updated deployment record for unexpected death: {deployment.container_name}")
 
             except Exception as e:
@@ -312,7 +325,6 @@ def check_container_health():
                         logger.warning(f"Container {deployment.container_name} not found - marking as dead")
                         _record_unexpected_death(deployment, "dead")
 
-                        # TODO: Emit event for frontend notification
                         logger.info(f"Updated deployment record for missing container: {deployment.container_name}")
 
                 # No definitive answer about this container — leave the record
