@@ -108,6 +108,7 @@ export function Catalog({
               size="sm"
               variant="subtle"
               iconLeft={<Link />}
+              className="whitespace-nowrap"
               onClick={() => setHfLookupOpen(true)}
             >
               From Hugging Face
