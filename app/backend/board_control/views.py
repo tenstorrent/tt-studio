@@ -311,9 +311,11 @@ class HardwareHistoryView(APIView):
     """
     GET /board-api/history/?range=1h|24h
 
-    Recorded board history: ``{range, step_s, points: [{t, chips: [{temp_c,
-    power_w, aiclk_mhz}], box_power_w}]}``. Empty points when nothing has been
-    recorded (no hardware, or the recorder hasn't sampled yet).
+    Recorded chip history: ``{range, now, step_s, points: [{t, chips: [{temp_c,
+    power_w, aiclk_mhz}], box_power_w}]}``. ``power_w`` is ASIC power and
+    ``box_power_w`` the sum over chips (not wall or board power). Times are unix
+    seconds. Empty points when nothing has been recorded (no hardware, or the
+    recorder hasn't sampled yet).
     """
 
     def get(self, request, *args, **kwargs):
@@ -321,20 +323,23 @@ class HardwareHistoryView(APIView):
             range_key = parse_range(request.query_params.get("range"))
         except ValueError as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        now = time.time()
         try:
-            body = get_history().range(range_key, time.time())
+            body = get_history().range(range_key, now)
         except Exception as e:
             logger.error(f"Error reading hardware history: {e}")
             return Response({"error": "Could not read hardware history"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        return Response({"range": range_key, **body}, status=status.HTTP_200_OK)
+        return Response({"range": range_key, "now": int(now), **body}, status=status.HTTP_200_OK)
 
 
 class EnergyView(APIView):
     """
     GET /board-api/energy/
 
-    Board energy in Wh: ``{today_wh, month_wh, all_time_wh, days: [{date, wh}]}``
-    (local calendar days, oldest first).
+    Chip energy in Wh: ``{all_time_wh, hour_s, hours: [{t, wh}], days: [{date,
+    wh}]}``. ``hours`` are UTC hour starts (unix seconds) for the last ~32 days,
+    so the browser can total "today" and "this month" in its own timezone;
+    ``days`` are UTC dates, oldest first.
     """
 
     def get(self, request, *args, **kwargs):

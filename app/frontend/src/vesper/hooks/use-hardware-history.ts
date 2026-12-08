@@ -21,7 +21,7 @@ async function fetchEnergy() {
   return data;
 }
 
-/** Recorded board power/temperature for the last hour or day. */
+/** Recorded chip power/temperature for the last hour or day. */
 export function useHardwareHistory(range: HistoryRange) {
   return useQuery({
     queryKey: ["hardware-history", range],
@@ -31,7 +31,7 @@ export function useHardwareHistory(range: HistoryRange) {
   });
 }
 
-/** Board energy totals (today, this month, all time). */
+/** Chip energy: all time, plus hourly UTC buckets to total by local day/month. */
 export function useEnergyTotals() {
   return useQuery({
     queryKey: ["hardware-energy"],

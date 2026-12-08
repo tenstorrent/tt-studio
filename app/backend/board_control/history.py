@@ -9,22 +9,33 @@ page shows the last hour instead of a chart that starts filling when it opens.
 
 Two rings are kept: ``fine`` (every sample, the last hour) and ``coarse``
 (one-minute averages, the last day). Energy (Wh = W x dt) is integrated as
-samples arrive, per local calendar day and all time; a gap longer than a few
-sample intervals (server down, board resetting) is not integrated, since we
-don't know what happened in it.
+samples arrive into hourly buckets keyed by UTC hour, plus UTC-day totals and an
+all-time total. Hourly buckets let the browser total "today" and "this month"
+in its own timezone. A gap longer than a few sample intervals (server down,
+board resetting) is not integrated, since we don't know what happened in it.
+
+Power here is the chips' ASIC power (tt-smi ``telemetry.power`` / hwmon
+``power1_input``), not whole-board or wall power: it excludes host, fans and
+board regulators.
 
 This module is plain Python (no Django) so its logic is easy to test.
 """
 
 import json
+import logging
 import math
 import os
 import re
+import shutil
+import tempfile
 import threading
+import time
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_INTERVAL_S = 10
 MIN_INTERVAL_S = 5
@@ -33,16 +44,26 @@ MAX_INTERVAL_S = 300
 FINE_SPAN_S = 3600
 COARSE_STEP_S = 60
 COARSE_LEN = 24 * 60
-# Energy per local day kept for the energy card (a bit over a year).
+HOUR_S = 3600
+# Hourly energy buckets kept (enough for "this month" in any timezone, and last month).
+HOURS_KEPT = 62 * 24
+# Hourly buckets returned by the energy endpoint: covers the current local month.
+HOURS_RETURNED = 32 * 24
+# Energy per UTC day kept (a bit over a year).
 DAYS_KEPT = 400
-# A gap longer than this many sample intervals isn't integrated into energy.
+# A gap longer than this many sample intervals isn't integrated into energy...
 GAP_FACTOR = 3
+# ...but always allow one interval plus a slow read.
+GAP_SLACK_S = 35
+# A sample this far before the last one means the clock was set back: start over
+# from it instead of ignoring samples until real time catches up.
+CLOCK_RESET_S = 300
 # Charts get at most this many points per range.
 MAX_POINTS = 180
 
 RANGES = {"1h": FINE_SPAN_S, "24h": 24 * 3600}
 
-_FORMAT_VERSION = 1
+_FORMAT_VERSION = 2
 _DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _CHIP_FIELDS = ("temp_c", "power_w", "aiclk_mhz")
 # tt-smi telemetry keys for each chip field
@@ -57,6 +78,11 @@ _SANE_BOUNDS = {
     "power_w": (0.0, 2000.0),
     "aiclk_mhz": (0.0, 10000.0),
 }
+
+# hwmon drivers the Tenstorrent KMD registers, one per PCIe-attached chip
+HWMON_ROOT = "/sys/class/hwmon"
+_TT_HWMON_NAMES = ("blackhole", "wormhole")
+_TT_DEVICE_RE = re.compile(r"^tenstorrent!(\d+)$")
 
 
 def clamp_interval(value: Any) -> int:
@@ -114,6 +140,8 @@ def chips_from_tt_smi(data: Any) -> List[Dict[str, Optional[float]]]:
 
     One entry per ``device_info`` item, in order, so chip indices line up with
     the device-state endpoint. Missing or malformed fields become ``None``.
+    ``telemetry.power`` is the ASIC's power; ``board_power`` is deliberately
+    not used.
     """
     if not isinstance(data, dict):
         return []
@@ -137,15 +165,88 @@ def chips_from_tt_smi(data: Any) -> List[Dict[str, Optional[float]]]:
     return chips
 
 
+def _read_sysfs_number(path: Path, scale: float) -> Optional[float]:
+    try:
+        text = path.read_text().strip()
+    except OSError:
+        return None
+    try:
+        return int(text) / scale
+    except ValueError:
+        return None
+
+
+def read_hwmon_chips(
+    root: str = HWMON_ROOT,
+) -> Optional[List[Dict[str, Optional[float]]]]:
+    """Per-chip temperature and power from the Tenstorrent KMD's hwmon sysfs.
+
+    Reading sysfs never touches the chips the way ``tt-smi`` does, so it is
+    safe to do every few seconds, including while models run. Returns ``None``
+    when no Tenstorrent hwmon device exists (old KMD, no board).
+
+    Chip order: each hwmon's ``device`` symlink points at the chip's PCI
+    device, whose ``tenstorrent/tenstorrent!N`` entry gives the device index N
+    (``/dev/tenstorrent/N``, the order tt-smi lists chips in). Chips whose index
+    can't be read sort after, by PCI address. Only PCIe-attached chips have a
+    hwmon device, so the remote chip of an n300 (or Galaxy chips) is not
+    included. AI clock isn't exposed here and is left ``None``.
+    """
+    try:
+        entries = sorted(os.listdir(root))
+    except OSError:
+        return None
+    found = []
+    for entry in entries:
+        hwmon = Path(root) / entry
+        try:
+            name = (hwmon / "name").read_text().strip()
+        except OSError:
+            continue
+        if name not in _TT_HWMON_NAMES:
+            continue
+        index = None
+        pci_address = entry
+        device = hwmon / "device"
+        try:
+            pci_address = os.path.basename(os.path.realpath(device))
+            for child in os.listdir(device / "tenstorrent"):
+                match = _TT_DEVICE_RE.match(child)
+                if match:
+                    index = int(match.group(1))
+                    break
+        except OSError:
+            pass
+        found.append(
+            (
+                index if index is not None else math.inf,
+                pci_address,
+                {
+                    "temp_c": _sane(
+                        "temp_c", _read_sysfs_number(hwmon / "temp1_input", 1000.0)
+                    ),
+                    "power_w": _sane(
+                        "power_w", _read_sysfs_number(hwmon / "power1_input", 1e6)
+                    ),
+                    "aiclk_mhz": None,
+                },
+            )
+        )
+    if not found:
+        return None
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [chip for _, _, chip in found]
+
+
 def box_power(chips: Iterable[Dict[str, Optional[float]]]) -> Optional[float]:
-    """Total power of the chips that reported one, or ``None`` if none did."""
+    """Total ASIC power of the chips that reported one, or ``None`` if none did."""
     watts = [c.get("power_w") for c in chips if c.get("power_w") is not None]
     return sum(watts) if watts else None
 
 
-def local_day(t: float) -> str:
-    """The server's local calendar date for unix time ``t``, as YYYY-MM-DD."""
-    return datetime.fromtimestamp(t).strftime("%Y-%m-%d")
+def utc_day(t: float) -> str:
+    """The UTC calendar date for unix time ``t``, as YYYY-MM-DD."""
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d")
 
 
 def _mean(values: Iterable[Optional[float]]) -> Optional[float]:
@@ -203,26 +304,44 @@ def _clean_point(raw: Any) -> Optional[dict]:
     return {"t": t, "chips": chips, "box_power_w": box_power(chips)}
 
 
+def _trim(buckets: Dict[Any, float], keep: int) -> None:
+    if len(buckets) > keep:
+        for old in sorted(buckets)[: len(buckets) - keep]:
+            del buckets[old]
+
+
 class History:
     """The recorded hardware history. Thread-safe."""
 
-    def __init__(
-        self,
-        interval_s: int = DEFAULT_INTERVAL_S,
-        day_of: Callable[[float], str] = local_day,
-    ):
+    def __init__(self, interval_s: int = DEFAULT_INTERVAL_S):
         self.interval_s = clamp_interval(interval_s)
-        self._day_of = day_of
+        self.max_gap_s = max(
+            GAP_FACTOR * self.interval_s, self.interval_s + GAP_SLACK_S
+        )
         self._lock = threading.Lock()
+        self._save_lock = threading.Lock()
         fine_len = FINE_SPAN_S // self.interval_s + 2
         self._fine: deque = deque(maxlen=fine_len)
         self._coarse: deque = deque(maxlen=COARSE_LEN)
         self._minute: List[dict] = []
+        # UTC hour start (unix seconds) -> Wh, and UTC day -> Wh
+        self._hours: Dict[int, float] = {}
         self._days: Dict[str, float] = {}
         self._all_time_wh = 0.0
         self._last_t: Optional[float] = None
 
     # -- recording -----------------------------------------------------------
+
+    def _drop_after(self, t: float) -> None:
+        """Forget points newer than ``t`` (after the clock was set back)."""
+        kept = [p for p in self._fine if p["t"] < t]
+        self._fine.clear()
+        self._fine.extend(kept)
+        kept = [p for p in self._coarse if p["t"] < t]
+        self._coarse.clear()
+        self._coarse.extend(kept)
+        self._minute = [p for p in self._minute if p["t"] < t]
+        self._last_t = None
 
     def record(self, chips: List[Dict[str, Optional[float]]], t: float) -> None:
         """Add one sample of per-chip readings taken at unix time ``t``."""
@@ -233,19 +352,24 @@ class History:
         }
         with self._lock:
             if self._last_t is not None and point["t"] <= self._last_t:
-                return  # clock went backwards or duplicate sample: ignore
-            day = self._day_of(point["t"])
+                if point["t"] < self._last_t - CLOCK_RESET_S:
+                    self._drop_after(point["t"])
+                else:
+                    return  # duplicate or slightly out-of-order sample: ignore
             wh = 0.0
             if self._last_t is not None and point["box_power_w"] is not None:
                 dt = point["t"] - self._last_t
-                if dt <= GAP_FACTOR * self.interval_s:
+                if dt <= self.max_gap_s:
                     wh = point["box_power_w"] * dt / 3600.0
             self._last_t = point["t"]
-            self._days[day] = self._days.get(day, 0.0) + wh
-            self._all_time_wh += wh
-            if len(self._days) > DAYS_KEPT:
-                for old in sorted(self._days)[: len(self._days) - DAYS_KEPT]:
-                    del self._days[old]
+            if wh > 0:
+                hour = int(point["t"]) // HOUR_S * HOUR_S
+                day = utc_day(point["t"])
+                self._hours[hour] = self._hours.get(hour, 0.0) + wh
+                self._days[day] = self._days.get(day, 0.0) + wh
+                self._all_time_wh += wh
+                _trim(self._hours, HOURS_KEPT)
+                _trim(self._days, DAYS_KEPT)
 
             self._fine.append(point)
             if (
@@ -279,16 +403,17 @@ class History:
         return {"step_s": step, "points": [_rounded(p) for p in window]}
 
     def energy(self, now: float) -> dict:
-        """Energy totals in Wh: today, this month, all time, and per day (oldest first)."""
-        today = self._day_of(now)
-        month = today[:7]
+        """Energy in Wh: all time, hourly buckets (UTC hour starts) for the last
+        ~32 days, and per UTC day (oldest first)."""
+        oldest_hour = int(now) // HOUR_S * HOUR_S - HOURS_RETURNED * HOUR_S
         with self._lock:
+            hours = sorted((h, wh) for h, wh in self._hours.items() if h > oldest_hour)
             days = sorted(self._days.items())
             all_time = self._all_time_wh
         return {
-            "today_wh": round(dict(days).get(today, 0.0), 3),
-            "month_wh": round(sum(wh for d, wh in days if d.startswith(month)), 3),
             "all_time_wh": round(all_time, 3),
+            "hour_s": HOUR_S,
+            "hours": [{"t": h, "wh": round(wh, 4)} for h, wh in hours],
             "days": [{"date": d, "wh": round(wh, 3)} for d, wh in days],
         }
 
@@ -301,23 +426,39 @@ class History:
                 "fine": list(self._fine),
                 "coarse": list(self._coarse),
                 "minute": list(self._minute),
+                "hours": {str(h): wh for h, wh in self._hours.items()},
                 "days": dict(self._days),
                 "all_time_wh": self._all_time_wh,
                 "last_t": self._last_t,
             }
 
-    def load_dict(self, data: Any) -> None:
-        """Replace this history with saved ``data``; malformed parts are dropped."""
+    def load_dict(self, data: Any, now: Optional[float] = None) -> None:
+        """Replace this history with saved ``data``; malformed parts are dropped.
+
+        Anything stamped after ``now`` (a clock that was ahead when it was
+        saved) is dropped, so new samples aren't ignored until time catches up.
+        """
         if not isinstance(data, dict) or data.get("version") != _FORMAT_VERSION:
             return
+        now = time.time() if now is None else now
 
         def points(key):
             raw = data.get(key)
             if not isinstance(raw, list):
                 return []
             cleaned = (_clean_point(p) for p in raw)
-            return sorted((p for p in cleaned if p is not None), key=lambda p: p["t"])
+            return sorted(
+                (p for p in cleaned if p is not None and p["t"] <= now),
+                key=lambda p: p["t"],
+            )
 
+        hours = {}
+        raw_hours = data.get("hours")
+        if isinstance(raw_hours, dict):
+            for hour, wh in raw_hours.items():
+                hour, wh = to_number(hour), to_number(wh)
+                if hour is not None and wh is not None and wh >= 0 and hour <= now:
+                    hours[int(hour) // HOUR_S * HOUR_S] = wh
         days = {}
         raw_days = data.get("days")
         if isinstance(raw_days, dict):
@@ -330,8 +471,10 @@ class History:
                     and wh >= 0
                 ):
                     days[day] = wh
-        days = dict(sorted(days.items())[-DAYS_KEPT:])
+        _trim(hours, HOURS_KEPT)
+        _trim(days, DAYS_KEPT)
         all_time = to_number(data.get("all_time_wh"))
+        last_t = to_number(data.get("last_t"))
 
         with self._lock:
             self._fine.clear()
@@ -339,27 +482,50 @@ class History:
             self._coarse.clear()
             self._coarse.extend(points("coarse"))
             self._minute = points("minute")
+            self._hours = hours
             self._days = days
             self._all_time_wh = (
                 all_time
                 if all_time is not None and all_time >= 0
                 else sum(days.values())
             )
-            self._last_t = to_number(data.get("last_t"))
+            self._last_t = last_t if last_t is not None and last_t <= now else None
 
     def save(self, path: Path) -> None:
-        """Write the history to ``path`` atomically."""
+        """Write the history to ``path`` atomically, keeping the previous file as ``.bak``."""
         payload = json.dumps(self.to_dict(), separators=(",", ":"))
         path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(payload)
-        os.replace(tmp, path)
+        with self._save_lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(
+                dir=path.parent, prefix=path.name + ".", suffix=".tmp"
+            )
+            try:
+                with os.fdopen(fd, "w") as f:
+                    f.write(payload)
+                if path.exists():
+                    shutil.copyfile(path, path.with_name(path.name + ".bak"))
+                os.replace(tmp, path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
 
-    def load(self, path: Path) -> None:
-        """Load a saved history; a missing or unreadable file leaves it empty."""
-        try:
-            data = json.loads(Path(path).read_text())
-        except (OSError, ValueError):
+    def load(self, path: Path, now: Optional[float] = None) -> None:
+        """Load a saved history, falling back to the ``.bak`` copy if the file is
+        corrupt; a missing or unreadable file leaves it empty."""
+        path = Path(path)
+        for candidate in (path, path.with_name(path.name + ".bak")):
+            try:
+                data = json.loads(candidate.read_text())
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError) as e:
+                logger.warning(
+                    f"Ignoring unreadable hardware history {candidate.name}: {e}"
+                )
+                continue
+            self.load_dict(data, now=now)
             return
-        self.load_dict(data)

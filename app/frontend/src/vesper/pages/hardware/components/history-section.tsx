@@ -15,6 +15,7 @@ import {
   formatCost,
   formatKwh,
   hottestChipSeries,
+  localEnergyTotals,
   parseRate,
   RANGE_SECONDS,
   seriesStats,
@@ -89,7 +90,7 @@ function SparklineCard({
   colorClass: string;
   loading: boolean;
 }) {
-  const stats = seriesStats(series);
+  const stats = seriesStats(series, start, end);
   const path = sparklinePath(series, {
     start,
     end,
@@ -169,7 +170,7 @@ function EnergyRow({
         {wh !== undefined && rate !== null && (
           <span className="text-vesper-text-tertiary">
             {" "}
-            · ${formatCost(wh, rate)}
+            · cost {formatCost(wh, rate)}
           </span>
         )}
       </Typography>
@@ -179,6 +180,13 @@ function EnergyRow({
 
 function EnergyCard() {
   const energy = useEnergyTotals();
+  const local = useMemo(
+    () =>
+      energy.data
+        ? localEnergyTotals(energy.data.hours, new Date(energy.dataUpdatedAt))
+        : null,
+    [energy.data, energy.dataUpdatedAt]
+  );
   const [rateInput, setRateInput] = useState(readStoredRate);
   const rate = parseRate(rateInput);
   const invalid = rateInput.trim() !== "" && rate === null;
@@ -186,17 +194,17 @@ function EnergyCard() {
   return (
     <Card title="Energy">
       <div className="flex flex-col gap-vesper-2">
-        <EnergyRow label="Today" wh={energy.data?.today_wh} rate={rate} />
-        <EnergyRow label="This month" wh={energy.data?.month_wh} rate={rate} />
+        <EnergyRow label="Today" wh={local?.todayWh} rate={rate} />
+        <EnergyRow label="This month" wh={local?.monthWh} rate={rate} />
         <EnergyRow label="All time" wh={energy.data?.all_time_wh} rate={rate} />
       </div>
       <TextInput
         size="sm"
         type="text"
         inputMode="decimal"
-        maxLength={8}
-        placeholder="Price per kWh ($)"
-        aria-label="Electricity price per kWh in dollars"
+        maxLength={11}
+        placeholder="Price per kWh"
+        aria-label="Electricity price per kWh"
         variant={invalid ? "error" : "default"}
         value={rateInput}
         onChange={(e) => {
@@ -204,26 +212,32 @@ function EnergyCard() {
           storeRate(e.target.value.trim());
         }}
       />
+      <Typography variant="copy-xs" className="text-vesper-text-tertiary">
+        Chip (ASIC) power only. Excludes the host, fans and board overhead.
+      </Typography>
     </Card>
   );
 }
 
-/** Board power and temperature over the last hour or day, plus energy used. */
+/** Chip power and temperature over the last hour or day, plus energy used. */
 export function HistorySection() {
   const [range, setRange] = useState<HistoryRange>("1h");
   const history = useHardwareHistory(range);
 
   const { power, temp, start, end, maxGap } = useMemo(() => {
     const points = history.data?.points ?? [];
-    const end = (history.dataUpdatedAt || Date.now()) / 1000;
+    // the server's clock, so a skewed browser clock doesn't shift the chart
+    const end = history.data?.now ?? Date.now() / 1000;
+    const step = history.data?.step_s ?? 10;
     return {
       power: boxPowerSeries(points),
       temp: hottestChipSeries(points),
       start: end - RANGE_SECONDS[range],
       end,
-      maxGap: (history.data?.step_s ?? 10) * 3,
+      // matches the server's energy gap rule
+      maxGap: Math.max(step * 3, step + 35),
     };
-  }, [history.data, history.dataUpdatedAt, range]);
+  }, [history.data, range]);
 
   return (
     <section
@@ -255,7 +269,7 @@ export function HistorySection() {
       ) : null}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-vesper-4">
         <SparklineCard
-          title="Board power"
+          title="Chip power"
           series={power}
           unit=" W"
           digits={0}

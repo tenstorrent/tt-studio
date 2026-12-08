@@ -20,20 +20,25 @@ export interface HistoryPoint {
   /** Unix seconds */
   t: number;
   chips: ChipSample[];
+  /** Sum of the chips' ASIC power (not board or wall power) */
   box_power_w: number | null;
 }
 
 export interface HistoryResponse {
   range: HistoryRange;
+  /** Server time the response was made, unix seconds */
+  now: number;
   /** Seconds each point covers */
   step_s: number;
   points: HistoryPoint[];
 }
 
 export interface EnergyResponse {
-  today_wh: number;
-  month_wh: number;
   all_time_wh: number;
+  hour_s: number;
+  /** Energy per UTC hour (`t` = hour start, unix seconds), the last ~32 days */
+  hours: { t: number; wh: number }[];
+  /** Energy per UTC date, oldest first */
   days: { date: string; wh: number }[];
 }
 
@@ -59,8 +64,16 @@ export function hottestChipSeries(points: HistoryPoint[]): SeriesPoint[] {
   });
 }
 
-export function seriesStats(series: SeriesPoint[]) {
-  const values = series.map((p) => p.v).filter((v): v is number => v !== null);
+/** Latest, min and max of the values within `[start, end]` seconds. */
+export function seriesStats(
+  series: SeriesPoint[],
+  start = -Infinity,
+  end = Infinity
+) {
+  const values = series
+    .filter((p) => p.t >= start && p.t <= end)
+    .map((p) => p.v)
+    .filter((v): v is number => v !== null);
   if (values.length === 0) return null;
   return {
     latest: values[values.length - 1],
@@ -125,6 +138,30 @@ export function sparklinePath(
   return runs.join("");
 }
 
+/**
+ * Today's and this month's energy in the browser's timezone, from hourly UTC
+ * buckets. Each bucket counts toward the local day its hour starts in.
+ */
+export function localEnergyTotals(
+  hours: { t: number; wh: number }[],
+  now: Date
+): { todayWh: number; monthWh: number } {
+  let todayWh = 0;
+  let monthWh = 0;
+  for (const { t, wh } of hours ?? []) {
+    if (!Number.isFinite(t) || !Number.isFinite(wh)) continue;
+    const at = new Date(t * 1000);
+    if (
+      at.getFullYear() !== now.getFullYear() ||
+      at.getMonth() !== now.getMonth()
+    )
+      continue;
+    monthWh += wh;
+    if (at.getDate() === now.getDate()) todayWh += wh;
+  }
+  return { todayWh, monthWh };
+}
+
 export const whToKwh = (wh: number) => wh / 1000;
 
 export function formatKwh(wh: number): string {
@@ -136,12 +173,12 @@ export function formatKwh(wh: number): string {
 }
 
 /** Largest electricity price accepted, per kWh. */
-export const MAX_RATE = 100;
+export const MAX_RATE = 100_000;
 
 /** A user-entered price per kWh, or `null` if it's empty or not sensible. */
 export function parseRate(input: string | null | undefined): number | null {
   const text = (input ?? "").trim();
-  if (!/^\d{1,3}(\.\d{1,4})?$|^\.\d{1,4}$/.test(text)) return null;
+  if (!/^\d{1,6}(\.\d{1,4})?$|^\.\d{1,4}$/.test(text)) return null;
   const rate = Number(text);
   return Number.isFinite(rate) && rate > 0 && rate <= MAX_RATE ? rate : null;
 }

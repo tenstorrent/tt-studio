@@ -70,9 +70,15 @@ class TestHistoryEndpoint:
         assert response.data == {"error": "range must be 1h or 24h"}
 
     def test_empty_without_samples(self, history):
-        response = _get(views.HardwareHistoryView, "/board-api/history/")
+        with patch.object(views.time, "time", return_value=1_000_100.5):
+            response = _get(views.HardwareHistoryView, "/board-api/history/")
         assert response.status_code == 200
-        assert response.data == {"range": "1h", "step_s": 10, "points": []}
+        assert response.data == {
+            "range": "1h",
+            "now": 1_000_100,
+            "step_s": 10,
+            "points": [],
+        }
 
     def test_returns_recorded_points(self, history):
         with patch.object(views.time, "time", return_value=1_000_100):
@@ -82,6 +88,7 @@ class TestHistoryEndpoint:
             response = _get(views.HardwareHistoryView, "/board-api/history/?range=24h")
         assert response.status_code == 200
         assert response.data["range"] == "24h"
+        assert response.data["now"] == 1_000_100
         assert response.data["step_s"] == 60
         assert response.data["points"] == [
             {
@@ -97,11 +104,20 @@ class TestEnergyEndpoint:
         response = _get(views.EnergyView, "/board-api/energy/")
         assert response.status_code == 200
         assert response.data == {
-            "today_wh": 0.0,
-            "month_wh": 0.0,
             "all_time_wh": 0.0,
+            "hour_s": 3600,
+            "hours": [],
             "days": [],
         }
+
+    def test_returns_hourly_buckets(self, history):
+        t0 = 1_800_000_000 - 1_800_000_000 % 3600
+        history.record([{"power_w": 360.0}], t0)
+        history.record([{"power_w": 360.0}], t0 + 10)
+        with patch.object(views.time, "time", return_value=t0 + 10):
+            response = _get(views.EnergyView, "/board-api/energy/")
+        assert response.data["hours"] == [{"t": t0, "wh": 1.0}]
+        assert response.data["all_time_wh"] == 1.0
 
     def test_failure_is_a_json_error(self, history):
         with patch.object(History, "energy", side_effect=RuntimeError("boom")):
@@ -110,52 +126,78 @@ class TestEnergyEndpoint:
         assert response.data == {"error": "Could not read energy totals"}
 
 
+def _fake_hwmon(root, power_w=(58.0, 66.0)):
+    for i, watts in enumerate(power_w):
+        pci = root / "devices" / f"0000:f{i + 1}:00.0"
+        (pci / "tenstorrent" / f"tenstorrent!{i}").mkdir(parents=True)
+        hwmon = root / "hwmon" / f"hwmon{i + 2}"
+        hwmon.mkdir(parents=True)
+        (hwmon / "name").write_text("blackhole\n")
+        (hwmon / "power1_input").write_text(f"{int(watts * 1e6)}\n")
+        (hwmon / "temp1_input").write_text("55000\n")
+        os.symlink(pci, hwmon / "device")
+    return str(root / "hwmon")
+
+
 class TestRecorderSampling:
+    """The recorder reads hwmon, else cached tt-smi readings; it never runs tt-smi."""
+
     def setup_method(self):
         cache.clear()
 
-    def test_no_hardware_records_nothing(self):
-        hist = History()
+    def _sample(self, hist, hwmon_root, reset=False):
         with (
-            patch.object(history_recorder, "_hardware_available", return_value=False),
+            patch.object(
+                SystemResourceService, "is_reset_in_progress", return_value=reset
+            ),
             patch.object(SystemResourceService, "get_device_state") as get_state,
+            patch("board_control.services.subprocess.Popen") as popen,
         ):
-            assert history_recorder.sample_once(hist, now=1000) == "NOT_PRESENT"
+            source = history_recorder.sample_once(hist, now=1000, hwmon_root=hwmon_root)
         get_state.assert_not_called()
+        popen.assert_not_called()
+        return source
+
+    def test_no_hardware_records_nothing(self, tmp_path):
+        hist = History()
+        assert self._sample(hist, str(tmp_path / "none")) == "no-data"
         assert hist.range("1h", 1000)["points"] == []
 
-    def test_unhealthy_board_records_nothing(self):
+    def test_reset_in_progress_records_nothing(self, tmp_path):
+        hist = History()
+        root = _fake_hwmon(tmp_path)
+        assert self._sample(hist, root, reset=True) == "resetting"
+        assert hist.range("1h", 1000)["points"] == []
+
+    def test_hwmon_readings_with_cached_aiclk(self, tmp_path):
         hist = History()
         cache.set(
             SystemResourceService.CHIP_READINGS_CACHE_KEY,
-            [{"temp_c": 1.0, "power_w": 1.0}],
+            [{"temp_c": 1.0, "power_w": 1.0, "aiclk_mhz": 1350.0}] * 2,
         )
-        with (
-            patch.object(history_recorder, "_hardware_available", return_value=True),
-            patch.object(
-                SystemResourceService,
-                "get_device_state",
-                return_value={"state": "RESETTING"},
-            ),
-        ):
-            assert history_recorder.sample_once(hist, now=1000) == "RESETTING"
-        assert hist.range("1h", 1000)["points"] == []
+        assert self._sample(hist, _fake_hwmon(tmp_path)) == "hwmon"
+        point = hist.range("1h", 1000)["points"][0]
+        assert point["box_power_w"] == 124.0
+        assert point["chips"][0] == {
+            "temp_c": 55.0,
+            "power_w": 58.0,
+            "aiclk_mhz": 1350.0,
+        }
 
-    def test_healthy_board_records_cached_readings(self):
+    def test_hwmon_without_matching_cache_leaves_aiclk_empty(self, tmp_path):
+        hist = History()
+        cache.set(SystemResourceService.CHIP_READINGS_CACHE_KEY, [{"aiclk_mhz": 1.0}])
+        self._sample(hist, _fake_hwmon(tmp_path))
+        chips = hist.range("1h", 1000)["points"][0]["chips"]
+        assert [c["aiclk_mhz"] for c in chips] == [None, None]
+
+    def test_falls_back_to_cached_tt_smi_readings(self, tmp_path):
         hist = History()
         cache.set(
             SystemResourceService.CHIP_READINGS_CACHE_KEY,
             [{"temp_c": 45.0, "power_w": 30.0, "aiclk_mhz": 1000.0}],
         )
-        with (
-            patch.object(history_recorder, "_hardware_available", return_value=True),
-            patch.object(
-                SystemResourceService,
-                "get_device_state",
-                return_value={"state": "HEALTHY"},
-            ),
-        ):
-            assert history_recorder.sample_once(hist, now=1000) == "HEALTHY"
+        assert self._sample(hist, str(tmp_path / "none")) == "tt-smi-cache"
         points = hist.range("1h", 1000)["points"]
         assert len(points) == 1 and points[0]["box_power_w"] == 30.0
 
@@ -165,7 +207,7 @@ class TestRecorderSampling:
         thread.assert_not_called()
 
     def test_device_state_caches_parsed_readings(self):
-        """A healthy tt-smi run leaves per-chip readings for the recorder."""
+        """A healthy tt-smi run (from a browser poll) leaves per-chip readings for the recorder."""
         sample = os.path.join(
             os.path.dirname(__file__), "test_data", "tt_smi_sample.json"
         )
@@ -191,5 +233,5 @@ class TestRecorderSampling:
             state = SystemResourceService.get_device_state()
         assert state["state"] == "HEALTHY"
         readings = cache.get(SystemResourceService.CHIP_READINGS_CACHE_KEY)
-        assert readings[0] == {"temp_c": 52.3, "power_w": 48.5, "aiclk_mhz": 1350.0}
-        assert len(readings) == 3
+        assert readings[0] == {"temp_c": 53.2, "power_w": 58.0, "aiclk_mhz": 1350.0}
+        assert len(readings) == 4

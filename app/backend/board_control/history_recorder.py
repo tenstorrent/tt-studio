@@ -4,21 +4,24 @@
 """Background recorder feeding :mod:`board_control.history`.
 
 One daemon thread per server process samples the board every
-``HARDWARE_HISTORY_INTERVAL_S`` seconds (default 10, bounded 5-300). It reads
-chips through ``SystemResourceService.get_device_state()``, so it shares that
-method's cache: tt-smi runs at most once per cache window (~30s) no matter how
-often the recorder or the Hardware page asks, and never while a reset runs.
-Samples between tt-smi runs carry the last reading.
+``HARDWARE_HISTORY_INTERVAL_S`` seconds (default 10, bounded 5-300).
+
+It never runs ``tt-smi`` itself. Temperature and power come from the
+Tenstorrent KMD's hwmon sysfs (``/sys/class/hwmon/*`` named ``blackhole`` or
+``wormhole``), which is a plain file read, visible inside an unprivileged
+container, and doesn't contend with resets or running models. AI clock, and
+everything when hwmon is unavailable (older KMD), comes only from the per-chip
+readings ``SystemResourceService.get_device_state()`` caches when the browser
+polls device state; with no fresh cached reading the sample is skipped.
 
 Started from ``api/asgi.py`` only, so management commands (``migrate``) and
-tests never start it. With no board or no tt-smi it records nothing and the
-endpoints return empty data. The history is saved to the backend volume every
-couple of minutes and at clean shutdown.
+tests never start it. With no board it records nothing and the endpoints return
+empty data. The history is saved to the backend volume every couple of minutes
+and at clean shutdown.
 """
 
 import atexit
 import os
-import shutil
 import sys
 import threading
 import time
@@ -27,15 +30,12 @@ from typing import Optional
 
 from shared_config.logger_config import get_logger
 
-from .history import DEFAULT_INTERVAL_S, History, clamp_interval
+from .history import DEFAULT_INTERVAL_S, History, clamp_interval, read_hwmon_chips
 
 logger = get_logger(__name__)
 
 HISTORY_FILENAME = "hardware_history.json"
 SAVE_EVERY_S = 120
-# How long to wait before sampling again after the board reports a bad state,
-# so the recorder doesn't keep re-running a tt-smi that is timing out.
-BAD_STATE_BACKOFF_S = 60
 
 _history: Optional[History] = None
 _history_lock = threading.Lock()
@@ -76,38 +76,44 @@ def save_history() -> None:
         logger.warning(f"Could not save hardware history: {e}")
 
 
-def _hardware_available() -> bool:
-    return os.path.exists("/dev/tenstorrent") and shutil.which("tt-smi") is not None
-
-
-def sample_once(history: History, now: Optional[float] = None) -> str:
-    """Take one sample into ``history``; return the board state seen."""
+def read_chips(hwmon_root: Optional[str] = None):
+    """This moment's per-chip readings and where they came from, or ``(None, reason)``."""
     from django.core.cache import cache
 
     from .services import SystemResourceService
 
-    if not _hardware_available():
-        return "NOT_PRESENT"
-    state = SystemResourceService.get_device_state().get("state", "UNKNOWN")
-    if state != "HEALTHY":
-        return state
-    chips = cache.get(SystemResourceService.CHIP_READINGS_CACHE_KEY)
+    if SystemResourceService.is_reset_in_progress():
+        return None, "resetting"
+    cached = cache.get(SystemResourceService.CHIP_READINGS_CACHE_KEY) or []
+    chips = read_hwmon_chips() if hwmon_root is None else read_hwmon_chips(hwmon_root)
+    if chips:
+        if len(cached) == len(chips):
+            for chip, reading in zip(chips, cached):
+                chip["aiclk_mhz"] = reading.get("aiclk_mhz")
+        return chips, "hwmon"
+    if cached:
+        return [dict(c) for c in cached], "tt-smi-cache"
+    return None, "no-data"
+
+
+def sample_once(
+    history: History, now: Optional[float] = None, hwmon_root: Optional[str] = None
+) -> str:
+    """Take one sample into ``history``; return where the readings came from."""
+    chips, source = read_chips(hwmon_root)
     if chips:
         history.record(chips, time.time() if now is None else now)
-    return state
+    return source
 
 
 def _run() -> None:
     history = get_history()
     interval = history.interval_s
     next_save = time.monotonic() + SAVE_EVERY_S
-    wait = interval
     logger.info(f"Hardware history recorder started (every {interval}s)")
-    while not _stop.wait(wait):
-        wait = interval
+    while not _stop.wait(interval):
         try:
-            if sample_once(history) == "BAD_STATE":
-                wait = max(interval, BAD_STATE_BACKOFF_S)
+            sample_once(history)
         except Exception as e:
             logger.warning(f"Hardware history sample failed: {e}")
         if time.monotonic() >= next_save:
