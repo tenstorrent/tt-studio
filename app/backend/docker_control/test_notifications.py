@@ -338,6 +338,8 @@ class HookTests(IsolatedStoreTestCase):
 
         self._die(user_stops)
         self.assertEqual(self._kinds(), [])
+        # The monitor's stale copy must not overwrite the user's stop.
+        self.assertTrue(ModelDeployment.objects.get(id=dep.id).stopped_by_user)
 
     def test_a_stale_starting_record_emits_model_failed(self):
         dep = self._starting()

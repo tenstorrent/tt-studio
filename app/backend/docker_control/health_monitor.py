@@ -49,10 +49,13 @@ def _record_unexpected_death(deployment, status: str, exit_code: Optional[int] =
     from docker_control.deployment_sync import _classify_failure
     from docker_control.notifications import notify_unexpected_stop
 
-    # The user may have pressed Stop since this poll read the record: re-read it
-    # so that stop isn't announced as a crash.
+    # The user may have pressed Stop since this poll read the record. Their stop
+    # wins: leave the record as Stop wrote it rather than saving this stale copy
+    # over it, and don't announce it as a crash.
     latest = ModelDeployment.objects.filter(id=deployment.id).first()
-    stopped_by_user = bool(latest and latest.stopped_by_user)
+    if latest and latest.stopped_by_user:
+        logger.info(f"{deployment.container_name} was stopped by the user; not recording a crash")
+        return
 
     deployment.status = status
     deployment.stopped_at = timezone.now()
@@ -64,9 +67,7 @@ def _record_unexpected_death(deployment, status: str, exit_code: Optional[int] =
         deployment.failure_reason = reason
         deployment.failure_message = message
     deployment.save()
-
-    if not stopped_by_user:
-        notify_unexpected_stop(deployment)
+    notify_unexpected_stop(deployment)
 
 
 # Docker states that mean the container is finished. Only these clear it away: any
