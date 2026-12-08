@@ -49,6 +49,10 @@ THEMES = {
 }
 DEFAULT_THEME = "teal"
 
+# Below this the animation is unreadable: `--logo` prints one still frame
+# instead and the startup intro is skipped.
+MIN_COLS, MIN_LINES = 40, 12
+
 
 def _polygons():
     """The icon centred on the origin, y up, scaled to half-height 1."""
@@ -260,22 +264,46 @@ def _spin_angle(t, speed=1.3, linger=0.55):
     return theta - linger * math.sin(theta)
 
 
+def _color_support(truecolor):
+    """``(has_color, truecolor)`` for the terminal. An explicit ``truecolor``
+    means the caller already knows the terminal does colour; otherwise ask
+    Rich, which honours NO_COLOR and TERM=dumb."""
+    if truecolor is not None:
+        return True, truecolor
+    from tt_setup.console import console
+    has_color = bool(console.color_system) and not console.no_color
+    return has_color, console.color_system == "truecolor"
+
+
+def can_animate(has_color, cols, lines):
+    """Whether the terminal can show the animation: colour, and enough room."""
+    return has_color and cols >= MIN_COLS and lines >= MIN_LINES
+
+
+def _static_frame(out):
+    """Print one plain (escape-free) frame of the logo."""
+    cols = min(shutil.get_terminal_size((80, 24)).columns, 80)
+    frame = LogoRenderer(cols, cols * 2 // 5).levels(0.3, 0.5)
+    out.write(render_text(frame) + "\n")
+    out.flush()
+
+
 def run_logo(theme=DEFAULT_THEME, stream=None, truecolor=None):
     """Spin the logo until Ctrl-C. Returns a process exit code.
 
-    Not a terminal (piped/redirected): print one plain frame and return.
+    Not a terminal (piped/redirected), no colour support (NO_COLOR, TERM=dumb)
+    or a terminal too small to read it: print one plain frame and return.
     """
     out = stream or sys.stdout
     if not out.isatty():
-        cols = min(shutil.get_terminal_size((80, 24)).columns, 80)
-        frame = LogoRenderer(cols, cols * 2 // 5).levels(0.3, 0.5)
-        out.write(render_text(frame) + "\n")
-        out.flush()
+        _static_frame(out)
         return 0
 
-    if truecolor is None:
-        from tt_setup.console import console
-        truecolor = console.color_system == "truecolor"
+    has_color, truecolor = _color_support(truecolor)
+    ts = shutil.get_terminal_size((80, 24))
+    if not can_animate(has_color, ts.columns, ts.lines):
+        _static_frame(out)
+        return 0
     colors = palette(theme, truecolor)
     hint = "\x1b[2m  Ctrl-C to exit\x1b[0m"
 
@@ -399,6 +427,12 @@ def _dissolve_text(text, mask_row, p):
     return "".join(c if mask_row[i % len(mask_row)] >= p else " " for i, c in enumerate(text))
 
 
+def _printable(text):
+    """``text`` with C0/C1 control characters (ESC, newlines, ...) removed, so a
+    path can't inject escape sequences into the raw ANSI frame."""
+    return "".join(c for c in text if not (ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0))
+
+
 def play_intro(theme=DEFAULT_THEME, stream=None, stdin=None, truecolor=None, context=""):
     """Spin the logo once and settle on the front view while the welcome line
     types in underneath, hold, then dissolve into a blank screen and return.
@@ -408,19 +442,23 @@ def play_intro(theme=DEFAULT_THEME, stream=None, stdin=None, truecolor=None, con
     propagates so startup aborts as usual. Draws on the alternate screen; on a
     normal finish the main screen is cleared in the same write that leaves it,
     so the shell's old output never flashes up before startup repaints.
+
+    Returns whether it played: on a terminal without colour support or too
+    small to read it, it draws nothing and returns False.
     """
     out = stream or sys.stdout
     inp = stdin or sys.stdin
-    if truecolor is None:
-        from tt_setup.console import console
-        truecolor = console.color_system == "truecolor"
+    has_color, truecolor = _color_support(truecolor)
+    ts = shutil.get_terminal_size((80, 24))
+    cols, lines = ts.columns, ts.lines
+    if not can_animate(has_color, cols, lines):
+        return False
+    context = _printable(context)
     colors = palette(theme, truecolor)
     title_style = "\x1b[1m" + colors[EDGE]
     sub_style = colors[EDGE - 2]
     ctx_style = "\x1b[2m"
 
-    ts = shutil.get_terminal_size((80, 24))
-    cols, lines = ts.columns, ts.lines
     has_ctx = bool(context)
     text_rows = 3 + (2 if has_ctx else 0)      # gap, title, subtitle [, gap, context]
     logo_rows = max(4, min(lines - text_rows - 2, 28))
@@ -428,13 +466,20 @@ def play_intro(theme=DEFAULT_THEME, stream=None, stdin=None, truecolor=None, con
     top = max(0, (lines - logo_rows - text_rows) // 2)
     mask = _dissolve_mask(logo_rows + text_rows, cols)
 
-    # cbreak so a keypress can skip without waiting for Enter (POSIX only).
-    fd, saved = None, None
+    # cbreak so a keypress can skip without waiting for Enter. Windows has no
+    # termios; there msvcrt reads console keypresses directly.
+    fd, saved, msvcrt = None, None, None
     try:
         import termios
         import tty
-    except ImportError:   # Windows: no skip-on-keypress, the intro just plays
+    except ImportError:
         termios = None
+        try:
+            import msvcrt
+        except ImportError:
+            msvcrt = None
+        if msvcrt is not None and not _isatty(inp):
+            msvcrt = None
     if termios is not None:
         try:
             fd = inp.fileno()
@@ -445,14 +490,25 @@ def play_intro(theme=DEFAULT_THEME, stream=None, stdin=None, truecolor=None, con
             fd, saved = None, None
 
     def key_pressed(timeout):
-        if fd is None:
-            time.sleep(timeout)
+        if fd is not None:
+            import select
+            ready, _, _ = select.select([fd], [], [], timeout)
+            if ready:
+                os.read(fd, 1024)   # swallow it so it doesn't leak into a prompt
+                return True
             return False
-        import select
-        ready, _, _ = select.select([fd], [], [], timeout)
-        if ready:
-            os.read(fd, 1024)   # swallow it so it doesn't leak into a prompt
-            return True
+        if msvcrt is not None:
+            end = time.monotonic() + timeout
+            while True:
+                if msvcrt.kbhit():
+                    while msvcrt.kbhit():   # swallow it (and any escape sequence)
+                        msvcrt.getwch()
+                    return True
+                left = end - time.monotonic()
+                if left <= 0:
+                    return False
+                time.sleep(min(0.01, left))
+        time.sleep(timeout)
         return False
 
     def frame(t, p):
@@ -504,3 +560,11 @@ def play_intro(theme=DEFAULT_THEME, stream=None, stdin=None, truecolor=None, con
         if saved is not None:
             import termios
             termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+    return True
+
+
+def _isatty(stream):
+    try:
+        return stream.isatty()
+    except (AttributeError, ValueError):
+        return False

@@ -543,7 +543,8 @@ def _run(args):
             sys.stdout.isatty(), sys.stdin.isatty(), no_clear(), os.environ
         )
         if intro:
-            play_intro(context="  ·  ".join(x for x in (branch, cwd) if x))
+            # False when the terminal can't show it (no colour, too small).
+            intro = play_intro(context="  ·  ".join(x for x in (branch, cwd) if x))
 
         # Install the sticky-top stepper FIRST, on an empty screen — this is what
         # keeps it from corrupting (nothing pre-existing for the region to fight).

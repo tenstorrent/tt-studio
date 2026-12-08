@@ -4,9 +4,12 @@
 """Tests for `--logo`: the spinning ASCII Tenstorrent icon renderer."""
 import io
 import math
+import os
 import re
+import sys
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from tt_setup import logo as M
 
@@ -80,6 +83,12 @@ class TestRenderText(unittest.TestCase):
 
 
 class TestRunLogo(unittest.TestCase):
+    def setUp(self):
+        # A fixed 80x24 terminal, so a small real terminal can't skip the animation.
+        sizer = patch.object(M.shutil, "get_terminal_size", return_value=os.terminal_size((80, 24)))
+        sizer.start()
+        self.addCleanup(sizer.stop)
+
     def test_non_tty_prints_one_plain_frame(self):
         buf = io.StringIO()
         self.assertEqual(M.run_logo(stream=buf), 0)
@@ -87,8 +96,40 @@ class TestRunLogo(unittest.TestCase):
         self.assertNotIn("\x1b", out)
         self.assertIn("@", out)
 
+    def _tty(self):
+        buf = io.StringIO()
+        buf.isatty = lambda: True
+        return buf
+
+    def test_no_color_terminal_prints_one_plain_frame(self):
+        buf = self._tty()
+        fake = MagicMock(color_system="truecolor", no_color=True)
+        with patch("tt_setup.console.console", fake):
+            self.assertEqual(M.run_logo(stream=buf), 0)
+        out = buf.getvalue()
+        self.assertNotIn("\x1b", out)   # no alternate screen, no colour
+        self.assertIn("@", out)
+
+    def test_narrow_terminal_prints_one_plain_frame(self):
+        buf = self._tty()
+        with patch.object(M.shutil, "get_terminal_size", return_value=os.terminal_size((30, 40))):
+            self.assertEqual(M.run_logo(stream=buf, truecolor=True), 0)
+        self.assertNotIn("\x1b", buf.getvalue())
+
+    def test_can_animate(self):
+        self.assertTrue(M.can_animate(True, 80, 24))
+        self.assertFalse(M.can_animate(False, 80, 24))
+        self.assertFalse(M.can_animate(True, M.MIN_COLS - 1, 24))
+        self.assertFalse(M.can_animate(True, 80, M.MIN_LINES - 1))
+
 
 class TestIntro(unittest.TestCase):
+    def setUp(self):
+        # A fixed 80x24 terminal, so a small real terminal can't skip the animation.
+        sizer = patch.object(M.shutil, "get_terminal_size", return_value=os.terminal_size((80, 24)))
+        sizer.start()
+        self.addCleanup(sizer.stop)
+
     def test_intro_only_on_an_interactive_terminal(self):
         self.assertTrue(M.intro_enabled(True, True, False, {}))
         self.assertFalse(M.intro_enabled(False, True, False, {}))   # piped stdout
@@ -127,6 +168,47 @@ class TestIntro(unittest.TestCase):
             M.play_intro(stream=buf, stdin=io.StringIO(), truecolor=True,
                          context="main  ·  ~/tt-studio")
         self.assertIn("main  ·  ~/tt-studio", buf.getvalue())
+
+    def test_play_intro_strips_control_characters_from_context(self):
+        buf = io.StringIO()
+        with patch.multiple(M, INTRO_SPIN=0.05, INTRO_TYPE_START=0.0, INTRO_TYPE=0.05,
+                            INTRO_REVEAL=0.0, INTRO_HOLD=0.1, INTRO_DISSOLVE=0.05):
+            M.play_intro(stream=buf, stdin=io.StringIO(), truecolor=True,
+                         context="main  ·  ~/evil\x1b]0;pwned\x07\n\x9bdir")
+        out = buf.getvalue()
+        self.assertIn("~/evil]0;pwneddir", out)
+        self.assertNotIn("\x1b]0;", out)
+        self.assertNotIn("\x07", out)
+        self.assertNotIn("\x9b", out)
+        self.assertEqual(M._printable("a\tb\x1bc\x7fd\x85e·"), "abcde·")
+
+    def test_play_intro_skipped_without_color_or_room(self):
+        buf = io.StringIO()
+        fake = MagicMock(color_system=None, no_color=False)
+        with patch("tt_setup.console.console", fake):
+            self.assertFalse(M.play_intro(stream=buf, stdin=io.StringIO()))
+        self.assertEqual(buf.getvalue(), "")
+        with patch.object(M.shutil, "get_terminal_size", return_value=os.terminal_size((80, 8))):
+            self.assertFalse(M.play_intro(stream=buf, stdin=io.StringIO(), truecolor=True))
+        self.assertEqual(buf.getvalue(), "")
+
+    def test_windows_keypress_skips_the_intro(self):
+        # No termios (Windows): a key seen by msvcrt jumps to the dissolve.
+        keys = ["x"]
+        msvcrt = MagicMock()
+        msvcrt.kbhit.side_effect = lambda: bool(keys)
+        msvcrt.getwch.side_effect = lambda: keys.pop()
+        stdin = MagicMock()
+        stdin.isatty.return_value = True
+        buf = io.StringIO()
+        with patch.dict(sys.modules, {"termios": None, "tty": None, "msvcrt": msvcrt}), \
+                patch.multiple(M, INTRO_SPIN=0.05, INTRO_TYPE_START=0.0, INTRO_TYPE=0.05,
+                               INTRO_REVEAL=0.0, INTRO_HOLD=30.0, INTRO_DISSOLVE=0.05):
+            start = time.monotonic()
+            self.assertTrue(M.play_intro(stream=buf, stdin=stdin, truecolor=True))
+        self.assertLess(time.monotonic() - start, 5.0)   # didn't sit out the 30 s hold
+        self.assertEqual(keys, [])
+        self.assertTrue(buf.getvalue().endswith("\x1b[?1049l\x1b[2J\x1b[H"))
 
     def test_text_timeline(self):
         typed, revealed, dissolve = M._intro_marks()
