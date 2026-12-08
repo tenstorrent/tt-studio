@@ -64,6 +64,8 @@ from docker_control.chip_allocator import (
     _detect_device_ids_from_mounts,
 )
 from .image_pull import start_prepull_and_deploy, get_pull_job, clamp_progress_pct, request_pull_cancel
+from . import notifications
+from .notifications import notify_model_failed, notify_reset
 from types import SimpleNamespace
 from uuid import uuid4
 from shared_config.model_config import model_implmentations, infer_chips_required, _impl_selector
@@ -1150,6 +1152,7 @@ class DeployView(APIView):
                                 if dep:
                                     dep.status = "stopped"
                                     dep.save()
+                                    notify_model_failed(dep, result.message)
                             except Exception:
                                 pass
                             return None, (result.message or "TT Inference Server did not return a job_id")
@@ -1558,6 +1561,8 @@ def _sync_chat_deployment_record(job_id: str, progress_data: dict) -> None:
         elif job_status in ("error", "failed", "cancelled", "timeout"):
             dep.status = "stopped"
             dep.save()
+            if job_status != "cancelled":
+                notify_model_failed(dep, progress_data.get("message"))
             logger.info(
                 f"Marked ModelDeployment for {dep.model_name} as stopped (job status: {job_status})"
             )
@@ -2751,6 +2756,28 @@ class ContainerEventsView(APIView):
         return response
 
 
+_SINCE_RE = re.compile(r"[0-9]{1,18}")
+
+
+class NotificationEventsView(APIView):
+    """``GET /docker-api/events/?since=N``: notifications newer than ``N``.
+
+    Returns ``{"events": [...], "latest": <newest seq>}``, oldest first. ``since``
+    defaults to 0 (everything still in the ring).
+    """
+
+    def get(self, request):
+        raw = request.query_params.get("since", "0")
+        if not _SINCE_RE.fullmatch(raw or ""):
+            return Response(
+                {"error": "since must be a non-negative integer"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        since = int(raw)
+        log = notifications.event_log
+        return Response({"events": log.since(since), "latest": log.latest()})
+
+
 class DeploymentHistoryView(APIView):
     """Get deployment history from database"""
     
@@ -3896,6 +3923,8 @@ async def _astream_tt_smi_reset(device_ids, *, force_refresh):
         yield ("log", f"Reset of {label} attempt {attempt} failed (exit code {returncode})")
 
     await asyncio.to_thread(SystemResourceService.clear_device_state_cache)
+    if not reset_ok:
+        await asyncio.to_thread(notify_reset, False, device_ids)
     if reset_ok and force_refresh:
         try:
             await asyncio.to_thread(SystemResourceService.force_refresh_tt_smi_cache)
@@ -4144,11 +4173,14 @@ async def _run_reset_all_job():
         state["step"] = "done"
         state["done"] = True
         state["ok"] = reset_ok
+        if reset_ok:
+            await asyncio.to_thread(notify_reset, True)
         if not reset_ok:
             state["error"] = "Board reset did not complete successfully. Manual intervention may be required."
         _reset_all_write_state(state)
     except Exception as e:
         logger.exception("reset_all job failed")
+        await asyncio.to_thread(notify_reset, False)
         state["step"] = "done"
         state["done"] = True
         state["ok"] = False

@@ -53,6 +53,7 @@ urlpatterns = [
     path("board-info/", views.BoardInfoView.as_view(), name="board-info"),
     path("service-logs/", views.DockerServiceLogsView.as_view(), name="docker-service-logs"),
     path("container-events/", views.ContainerEventsView.as_view(), name="container-events"),
+    path("events/", views.NotificationEventsView.as_view(), name="notification-events"),
     path("deployment-history/", views.DeploymentHistoryView.as_view(), name="deployment-history"),
     path("workflow-logs/<int:deployment_id>/", views.WorkflowLogStreamView.as_view(), name="workflow-logs"),
     path("discover-containers/", views.DiscoverContainersView.as_view(), name="discover-containers"),

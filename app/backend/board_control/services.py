@@ -649,6 +649,11 @@ class SystemResourceService:
 
             board_type = SystemResourceService._extract_board_type_from_data(data)
             devices = SystemResourceService._extract_devices_from_data(data)
+            # Fresh telemetry: check it for hot chips here, where it is read, so
+            # notifications never cost an extra tt-smi call.
+            from docker_control.notifications import observe_chip_temperatures
+
+            observe_chip_temperatures(devices)
             result = {
                 "state": "HEALTHY",
                 "board_type": board_type,

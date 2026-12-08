@@ -19,6 +19,12 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "api.settings")
 
 django_asgi_app = get_asgi_application()
 
+# Started here rather than in an AppConfig so only a serving process runs it,
+# never migrate, other management commands or the test runner.
+from docker_control.notifications import start_notification_watcher  # noqa: E402
+
+start_notification_watcher()
+
 from channels.routing import ProtocolTypeRouter, URLRouter
 
 import wakeword_control.routing
