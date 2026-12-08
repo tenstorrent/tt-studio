@@ -1,0 +1,63 @@
+# Example TT-Studio plugin: one of everything a plugin can contribute.
+# Install:  python run.py plugin add examples/plugins/hello-world
+# Enable:   python run.py plugin enable hello-world
+schema_version = 1
+
+[plugin]
+id          = "hello-world"
+name        = "Hello World"
+version     = "0.1.0"
+description = "Reference plugin: a page, a helper service, a backend route and settings."
+host_api    = "^1"
+publisher   = "Tenstorrent"
+icon        = "assets/icon.svg"
+tags        = ["example", "developer"]
+license     = "Apache-2.0"
+
+# How a plugin declares a model bundle it works with. Example only: Hello World never calls it. Bundles are
+# tt-model-manager repos on the Hugging Face Hub; `plugin enable` pulls on_enable ones, deployment stays with TT-Studio.
+[[model]]
+id          = "example-bundle"
+repo        = "jashansinghTT/minimax-music3-blackhole"
+required    = false
+pull        = "on_enable"
+size_hint   = "about 0.9 GB"
+description = "Example of a declared model requirement (Hello World doesn't use it)."
+
+[[page]]
+id    = "hello"
+route = "/plugins/hello-world"
+title = "Hello World"
+icon  = "assets/icon.svg"
+kind  = "module"
+entry = "web/dist/index.js"
+nav   = "sidebar"
+# Lists deployed chat models, to show how a page uses models deployed the normal way.
+model_types = ["chat"]
+
+[[service]]
+id             = "echo"
+image          = "traefik/whoami:v1.10.1"
+container_port = 80
+health_path    = "/health"
+env            = { WHOAMI_NAME = "{settings.greeting}" }
+
+[backend]
+django_app = "hello_world"
+
+[[setting]]
+key     = "greeting"
+type    = "string"
+label   = "Greeting"
+default = "Hello from a TT-Studio plugin"
+
+[[setting]]
+key   = "api_token"
+type  = "secret"
+label = "Example secret (never sent to the browser)"
+
+[[setting]]
+key     = "shout"
+type    = "bool"
+label   = "Shout the greeting"
+default = false

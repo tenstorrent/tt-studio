@@ -6,9 +6,13 @@ import App from "./App.tsx";
 import "./index.css";
 import { clearStore } from "./components/chatui/indexedDBManager";
 import { deploySessionStart } from "./lib/deploySession";
+import { installPluginHost } from "./plugins/host";
 
 // Start this tab's deploy session before any page can deploy (see deploySession).
 deploySessionStart();
+
+// Share React, the router and the plugin SDK with plugin pages (see plugins/host).
+installPluginHost();
 
 // Wipe browser-side state (IndexedDB chat history + localStorage) once when
 // `python run.py --cleanup-all` has armed the sentinel at /.cleanup-pending.

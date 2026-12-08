@@ -49,6 +49,8 @@ import { useModelActionsPaused } from "@/src/vesper/hooks/use-model-actions-paus
 import { useContainerStops } from "@/src/vesper/hooks/use-stopping-containers";
 import type { CatalogModel, DeploymentItem } from "@/src/vesper/types";
 import { getDemosForModelType } from "@/src/vesper/utils/models";
+import { usePlugins } from "@/src/plugins/api";
+import { withPluginDemos } from "@/src/plugins/demoLinks";
 import { Catalog, type CatalogTab } from "./components/catalog";
 import { DeployModel } from "./components/deploy-model";
 import { DeploySolution } from "./components/deploy-solution";
@@ -452,6 +454,7 @@ export default function DeploymentsPage() {
     [dismiss, removeDeployment, removeGroup, selectedKey, showCatalog, stops]
   );
 
+  const { plugins } = usePlugins();
   const menuItemsFor = useCallback(
     (item: DeploymentItem): MenuItemProps[] => {
       if (item.members) {
@@ -471,9 +474,10 @@ export default function DeploymentsPage() {
       if (item.state === "stopping") return [];
       const menu: MenuItemProps[] = [];
       if (item.state === "active" && item.containerId) {
-        for (const demo of getDemosForModelType(
+        for (const demo of withPluginDemos(
+          getDemosForModelType(item.modelType, item.modelName),
           item.modelType,
-          item.modelName
+          plugins
         )) {
           menu.push({
             text: `Open ${demo.label}`,
@@ -504,7 +508,7 @@ export default function DeploymentsPage() {
       }
       return menu;
     },
-    [navigate, openLogs, select, paused]
+    [navigate, openLogs, select, paused, plugins]
   );
 
   // a container TT-Studio didn't start can be adopted or stopped, nothing more
@@ -552,7 +556,11 @@ export default function DeploymentsPage() {
         ) : selected ? (
           <DeploymentDetail
             item={selected}
-            demos={getDemosForModelType(selected.modelType, selected.modelName)}
+            demos={withPluginDemos(
+              getDemosForModelType(selected.modelType, selected.modelName),
+              selected.modelType,
+              plugins
+            )}
             blockers={blockersFor(selected)}
             blockerActions={blockerActions}
             onCancel={() => cancel(selected)}

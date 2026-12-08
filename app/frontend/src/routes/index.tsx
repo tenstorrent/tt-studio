@@ -10,9 +10,12 @@ import { RefreshProvider } from "../providers/RefreshContext";
 import { ModelsProvider } from "../providers/ModelsContext";
 import { DeviceStateProvider } from "../providers/DeviceStateContext";
 import { BackendHealthProvider } from "../providers/BackendHealthProvider";
-import { getRoutes } from "./route-config";
+import { getRoutes, type RouteConfig } from "./route-config";
 import { getSettings } from "../api/settingsApi";
 import { Layout } from "@/src/vesper/layout";
+import { pluginPages, usePlugins } from "@/src/plugins/api";
+import { PluginPage } from "@/src/plugins/PluginPage";
+import type { PluginInfo } from "@/src/plugins/types";
 
 function FirstRunGuard({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
@@ -46,8 +49,43 @@ function FirstRunGuard({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+/**
+ * Core routes with enabled plugins' pages merged in ahead of the catch-all.
+ * A plugin page whose route a core page (or an earlier plugin) already uses is
+ * skipped, so a plugin can never shadow a core page.
+ */
+function withPluginRoutes(
+  core: RouteConfig[],
+  plugins: PluginInfo[]
+): RouteConfig[] {
+  const catchAll = core.filter((r) => r.path === "*");
+  const routes = core.filter((r) => r.path !== "*");
+  const taken = new Set(routes.map((r) => r.path));
+  for (const { plugin, page } of pluginPages(plugins)) {
+    if (!page.route.startsWith("/") || taken.has(page.route)) {
+      console.warn(
+        `Plugin ${plugin.id}: route ${page.route} is invalid or already in use; page "${page.id}" not added.`
+      );
+      continue;
+    }
+    taken.add(page.route);
+    routes.push({
+      path: page.route,
+      title: page.title,
+      condition: true,
+      element: <PluginPage plugin={plugin} page={page} />,
+    });
+  }
+  return [...routes, ...catchAll];
+}
+
 const AppRouter = () => {
-  const routes = getRoutes();
+  const { plugins, isLoading: pluginsLoading } = usePlugins();
+  const routes = withPluginRoutes(getRoutes(), plugins).map((route) =>
+    // a deep link to a plugin page would flash "not found" while the plugin
+    // list is still loading; show nothing for that moment instead
+    route.path === "*" && pluginsLoading ? { ...route, element: null } : route
+  );
 
   return (
     <BackendHealthProvider>

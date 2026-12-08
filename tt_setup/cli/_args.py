@@ -339,6 +339,69 @@ def run_model_command(
     _run(args)
 
 
+plugin_app = typer.Typer(
+    help="Install, enable, disable and remove TT-Studio plugins (pages, helper services, APIs, settings).",
+    no_args_is_help=True,
+)
+app.add_typer(plugin_app, name="plugin")
+
+
+@plugin_app.command("add")
+def plugin_add_command(
+    source: str = typer.Argument(..., metavar="PATH_OR_GIT_URL", help="A plugin directory, or a git URL (optionally url#branch-or-tag)."),
+    force: bool = typer.Option(False, "--force", help="Replace an installed plugin with the same id."),
+):
+    """Install a plugin (it stays disabled until you enable it)."""
+    from tt_setup import plugins
+    raise typer.Exit(plugins.add(source, force=force))
+
+
+@plugin_app.command("list")
+def plugin_list_command():
+    """Show installed plugins and whether they're enabled."""
+    from tt_setup import plugins
+    raise typer.Exit(plugins.list_plugins())
+
+
+@plugin_app.command("enable")
+def plugin_enable_command(
+    plugin_id: str = typer.Argument(..., metavar="PLUGIN_ID"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Accept what the plugin asks for without a prompt (automation)."),
+    skip_models: bool = typer.Option(False, "--skip-models", help="Don't pull the plugin's model bundles now (pull later with `plugin models ID --pull`)."),
+):
+    """Review what a plugin gets, enable it, pull the model bundles it needs, and restart the backend."""
+    from tt_setup import plugins
+    raise typer.Exit(plugins.enable(plugin_id, yes=yes, skip_models=skip_models))
+
+
+@plugin_app.command("models")
+def plugin_models_command(
+    plugin_id: str = typer.Argument(..., metavar="PLUGIN_ID"),
+    pull: bool = typer.Option(False, "--pull", help="Pull missing bundles (including ones marked pull = \"manual\")."),
+):
+    """Show the model bundles (tt-model-manager, Hugging Face) a plugin needs, and pull them with --pull."""
+    from tt_setup import plugins
+    raise typer.Exit(plugins.models(plugin_id, pull=pull))
+
+
+@plugin_app.command("disable")
+def plugin_disable_command(plugin_id: str = typer.Argument(..., metavar="PLUGIN_ID")):
+    """Disable a plugin (its services stop) and restart the backend."""
+    from tt_setup import plugins
+    raise typer.Exit(plugins.disable(plugin_id))
+
+
+@plugin_app.command("remove")
+def plugin_remove_command(
+    plugin_id: str = typer.Argument(..., metavar="PLUGIN_ID"),
+    purge: bool = typer.Option(False, "--purge", help="Also delete the plugin's data volumes."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip the confirmation prompt."),
+):
+    """Uninstall a plugin: files, containers, and with --purge its data volumes."""
+    from tt_setup import plugins
+    raise typer.Exit(plugins.remove(plugin_id, purge=purge, yes=yes))
+
+
 # Flags that accept an optional value: bare usage injects a sentinel meaning
 # "open the interactive picker/prompt" (the vendored click in this typer
 # version can't express an option with an optional value).

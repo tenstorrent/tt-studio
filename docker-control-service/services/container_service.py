@@ -10,6 +10,7 @@ import logging
 from typing import Dict, List, Any
 from models.requests import ContainerRunRequest
 from config import settings
+from plugin_policy import image_allowed_for, is_plugin_container, validate_plugin_container
 
 logger = logging.getLogger(__name__)
 
@@ -327,13 +328,13 @@ class ContainerService:
         Raises:
             ValueError: If validation fails
         """
-        # Validate image registry
-        allowed_images = settings.ALLOWED_IMAGES
-        if not any(request.image.startswith(prefix) for prefix in allowed_images):
-            raise ValueError(
-                f"Image {request.image} not from allowed registry. "
-                f"Allowed prefixes: {', '.join(allowed_images)}"
-            )
+        # Validate image registry. Plugin service containers (tt_plugin_*) are held
+        # to their plugin's admin-approved images and a stricter policy instead.
+        allowed, reason = image_allowed_for(request.name, request.image, settings.ALLOWED_IMAGES)
+        if not allowed:
+            raise ValueError(reason)
+        if is_plugin_container(request.name):
+            validate_plugin_container(request)
 
         # Never allow privileged mode
         if request.privileged:

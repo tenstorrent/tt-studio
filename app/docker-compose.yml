@@ -27,6 +27,8 @@ services:
       # the conventional target so the Docker SDK in this container works.
       - ${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock
       - ${TT_STUDIO_ROOT}/logs:/logs
+      # Plugin lock file: which plugin images an admin approved (read-only).
+      - ${TT_STUDIO_ROOT}/plugins:/plugins:ro
     networks:
       tt_studio_network:
         aliases:
@@ -143,6 +145,8 @@ services:
       - ${HOST_PERSISTENT_STORAGE_VOLUME}:${INTERNAL_PERSISTENT_STORAGE_VOLUME}
       # Mount the local api directory for live code changes
       - ./backend:/backend
+      # Installed plugins + plugins.lock.json, written only by run.py on the host.
+      - ${TT_STUDIO_ROOT}/plugins:/plugins:ro
       # Mount tt-inference-server workflow logs for viewing deployment logs. A copy
       # at TT_INFERENCE_SERVER_DIR writes them there; the backend reads one path.
       - ${TT_INFERENCE_SERVER_DIR:-${TT_STUDIO_ROOT}/.artifacts/tt-inference-server}/workflow_logs:${TT_STUDIO_ROOT}/.artifacts/tt-inference-server/workflow_logs:ro

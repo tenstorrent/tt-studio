@@ -22,6 +22,7 @@ Including another URLconf
 from api.views import UpStatusView, SettingsView, HfCheckView
 from django.urls import include, path
 from model_control.views import OpenAIAudioSpeechView
+from plugins.django_integration import plugin_urlpatterns
 
 urlpatterns = [
     path("up/", UpStatusView.as_view()),
@@ -37,4 +38,9 @@ urlpatterns = [
     path("workflows/", include("workflow_control.urls")),
     # OpenAI-compatible audio endpoint
     path("v1/audio/speech", OpenAIAudioSpeechView.as_view()),
+    # Plugin system: manifest, assets, settings, service proxy (plugins/urls.py)
+    path("plugins/", include("plugins.urls")),
 ]
+
+# Each enabled plugin's own API, mounted at /plugins/<id>/api/.
+urlpatterns += plugin_urlpatterns()

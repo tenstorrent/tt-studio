@@ -9,6 +9,7 @@ import {
   Document,
   Gear,
   Globe,
+  Grid,
   QuietBox,
   Tenstorrent,
   Sidebar as SidebarIcon,
@@ -21,6 +22,7 @@ import {
   DEPLOYMENTS_PATH,
   HOMEPAGE_PATH,
   KNOWLEDGE_BASE_PATH,
+  PLUGINS_PATH,
   SETTINGS_PATH,
   WHATS_NEW_PATH,
 } from "@/src/routes/route-config";
@@ -31,6 +33,8 @@ import {
   getDemosForModelType,
   VOICE_AGENT_DEMO,
 } from "@/src/vesper/utils/models";
+import { pluginPages, usePlugins } from "@/src/plugins/api";
+import type { PluginInfo } from "@/src/plugins/types";
 
 type SidebarItemConfig = {
   icon: ComponentType<SVGProps<SVGSVGElement>>;
@@ -48,6 +52,32 @@ const SIDEBAR_ITEMS: SidebarItemConfig[] = [
   },
   { icon: Document, href: KNOWLEDGE_BASE_PATH, label: "Knowledge Base" },
 ];
+
+/** A plugin's icon (an image URL), or a generic one when it has none. */
+function pluginIcon(
+  url: string | null
+): ComponentType<SVGProps<SVGSVGElement>> {
+  if (!url) return Grid;
+  const PluginIcon = ({ className }: SVGProps<SVGSVGElement>) => (
+    <img src={url} alt="" className={cn("object-contain", className)} />
+  );
+  return PluginIcon as unknown as ComponentType<SVGProps<SVGSVGElement>>;
+}
+
+/** Plugin pages that asked for a permanent sidebar item. */
+function usePluginSidebarItems(plugins: PluginInfo[]): SidebarItemConfig[] {
+  return useMemo(
+    () =>
+      pluginPages(plugins)
+        .filter(({ page }) => page.nav === "sidebar")
+        .map(({ page }) => ({
+          icon: pluginIcon(page.icon_url),
+          href: page.route,
+          label: page.title,
+        })),
+    [plugins]
+  );
+}
 
 /** The order demo pages are listed in, whichever models power them. */
 const DEMO_ORDER = [
@@ -73,7 +103,10 @@ const demoRank = (href: string) => {
  * One link per demo page that at least one active deployment can be used in.
  * The demo pages each have a model picker, so the links don't name a model.
  */
-function useDemoLinks(items: DeploymentItem[]): SidebarItemConfig[] {
+function useDemoLinks(
+  items: DeploymentItem[],
+  plugins: PluginInfo[]
+): SidebarItemConfig[] {
   return useMemo(() => {
     const active = items.filter(
       (item) => item.state === "active" && item.containerId
@@ -92,20 +125,38 @@ function useDemoLinks(items: DeploymentItem[]): SidebarItemConfig[] {
     if (has(["chat", "vlm"]) && has(["speech_recognition"]) && has(["tts"])) {
       demos.set(VOICE_AGENT_DEMO.href, VOICE_AGENT_DEMO);
     }
-    return [...demos.values()]
+    const links = [...demos.values()]
       .sort((a, b) => demoRank(a.href) - demoRank(b.href))
       .map((demo) => ({
         icon: getDemoIcon(demo.href),
         href: demo.href,
         label: demo.label,
       }));
-  }, [items]);
+    // plugin demo pages, for the model types they work with
+    const activeTypes = new Set(
+      active.map((item) => (item.modelType ?? "").toLowerCase())
+    );
+    for (const { page } of pluginPages(plugins)) {
+      if (page.nav !== "demo") continue;
+      if (!page.model_types.some((t) => activeTypes.has(t.toLowerCase())))
+        continue;
+      if (links.some((link) => link.href === page.route)) continue;
+      links.push({
+        icon: pluginIcon(page.icon_url),
+        href: page.route,
+        label: page.title,
+      });
+    }
+    return links;
+  }, [items, plugins]);
 }
 
 export function Sidebar() {
   const [collapsed, setCollapsed] = useState(false);
   const { items } = useDeployments();
-  const demoLinks = useDemoLinks(items);
+  const { plugins } = usePlugins();
+  const demoLinks = useDemoLinks(items, plugins);
+  const pluginLinks = usePluginSidebarItems(plugins);
   const hasFailedDeployment = items.some(
     (item) =>
       item.state === "error" ||
@@ -159,6 +210,13 @@ export function Sidebar() {
             />
           ))}
         </div>
+        {pluginLinks.length > 0 && (
+          <div className="border-t border-t-vesper-border-tertiary px-vesper-4 py-vesper-6 flex flex-col gap-vesper-3">
+            {pluginLinks.map((item) => (
+              <SidebarItem key={item.href} collapsed={collapsed} {...item} />
+            ))}
+          </div>
+        )}
         {demoLinks.length > 0 && (
           <div className="border-t border-t-vesper-border-tertiary px-vesper-4 py-vesper-6 flex flex-col gap-vesper-3">
             {demoLinks.map((item) => (
@@ -172,6 +230,12 @@ export function Sidebar() {
               href={WHATS_NEW_PATH}
               icon={Globe}
               label="What's new"
+              collapsed={collapsed}
+            />
+            <SidebarItem
+              href={PLUGINS_PATH}
+              icon={Grid}
+              label="Plugins"
               collapsed={collapsed}
             />
             <SidebarItem

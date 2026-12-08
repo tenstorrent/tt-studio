@@ -107,3 +107,6 @@ speech.wav
 
 # Superpowers brainstorming mockups
 .superpowers/
+
+# Installed TT-Studio plugins + plugins.lock.json (examples live in examples/plugins/)
+/plugins/
