@@ -329,6 +329,15 @@ class TestEnergy:
         )
         assert len(energy["hours"]) == 32
 
+    def test_future_hour_buckets_are_not_returned(self):
+        hist = h.History(interval_s=10)
+        hist.record(chips(360.0), T0 + 7200)  # clock two hours ahead
+        hist.record(chips(360.0), T0 + 7210)
+        hist.record(chips(360.0), T0)  # clock corrected back
+        hist.record(chips(360.0), T0 + 10)
+        assert str(T0 + 7200) in hist.to_dict()["hours"]  # still held in memory
+        assert list(energy_hours(hist, T0 + 10)) == [T0]
+
 
 # -- persistence -----------------------------------------------------------------
 
@@ -380,6 +389,21 @@ class TestPersistence:
         with caplog.at_level("WARNING"):
             restored.load(path, now=T0 + 10)
         assert "unreadable hardware history" in caplog.text
+        assert restored.energy(T0 + 10)["all_time_wh"] == pytest.approx(1.0)
+
+    @pytest.mark.parametrize("content", ['{"version": 99, "fine": []}', "[]"])
+    def test_unsupported_file_falls_back_to_backup(self, tmp_path, caplog, content):
+        hist = h.History(interval_s=10)
+        hist.record(chips(360.0), T0)
+        hist.record(chips(360.0), T0 + 10)
+        path = tmp_path / "h.json"
+        hist.save(path)
+        hist.save(path)
+        path.write_text(content)
+        restored = h.History(interval_s=10)
+        with caplog.at_level("WARNING"):
+            restored.load(path, now=T0 + 10)
+        assert "unsupported hardware history" in caplog.text
         assert restored.energy(T0 + 10)["all_time_wh"] == pytest.approx(1.0)
 
     def test_concurrent_saves_do_not_collide(self, tmp_path):

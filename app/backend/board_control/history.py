@@ -405,9 +405,14 @@ class History:
     def energy(self, now: float) -> dict:
         """Energy in Wh: all time, hourly buckets (UTC hour starts) for the last
         ~32 days, and per UTC day (oldest first)."""
-        oldest_hour = int(now) // HOUR_S * HOUR_S - HOURS_RETURNED * HOUR_S
+        current_hour = int(now) // HOUR_S * HOUR_S
+        oldest_hour = current_hour - HOURS_RETURNED * HOUR_S
         with self._lock:
-            hours = sorted((h, wh) for h, wh in self._hours.items() if h > oldest_hour)
+            hours = sorted(
+                (h, wh)
+                for h, wh in self._hours.items()
+                if oldest_hour < h <= current_hour
+            )
             days = sorted(self._days.items())
             all_time = self._all_time_wh
         return {
@@ -432,14 +437,16 @@ class History:
                 "last_t": self._last_t,
             }
 
-    def load_dict(self, data: Any, now: Optional[float] = None) -> None:
+    def load_dict(self, data: Any, now: Optional[float] = None) -> bool:
         """Replace this history with saved ``data``; malformed parts are dropped.
 
         Anything stamped after ``now`` (a clock that was ahead when it was
         saved) is dropped, so new samples aren't ignored until time catches up.
+        Returns False, leaving the history untouched, if ``data`` isn't a saved
+        history of this format version.
         """
         if not isinstance(data, dict) or data.get("version") != _FORMAT_VERSION:
-            return
+            return False
         now = time.time() if now is None else now
 
         def points(key):
@@ -490,6 +497,7 @@ class History:
                 else sum(days.values())
             )
             self._last_t = last_t if last_t is not None and last_t <= now else None
+        return True
 
     def save(self, path: Path) -> None:
         """Write the history to ``path`` atomically, keeping the previous file as ``.bak``."""
@@ -527,5 +535,6 @@ class History:
                     f"Ignoring unreadable hardware history {candidate.name}: {e}"
                 )
                 continue
-            self.load_dict(data, now=now)
-            return
+            if self.load_dict(data, now=now):
+                return
+            logger.warning(f"Ignoring unsupported hardware history {candidate.name}")

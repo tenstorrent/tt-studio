@@ -12,7 +12,8 @@ Tenstorrent KMD's hwmon sysfs (``/sys/class/hwmon/*`` named ``blackhole`` or
 container, and doesn't contend with resets or running models. AI clock, and
 everything when hwmon is unavailable (older KMD), comes only from the per-chip
 readings ``SystemResourceService.get_device_state()`` caches when the browser
-polls device state; with no fresh cached reading the sample is skipped.
+polls device state; with no fresh cached reading, or once the cached device
+state is no longer HEALTHY, the sample is skipped.
 
 Started from ``api/asgi.py`` only, so management commands (``migrate``) and
 tests never start it. With no board it records nothing and the endpoints return
@@ -91,7 +92,10 @@ def read_chips(hwmon_root: Optional[str] = None):
             for chip, reading in zip(chips, cached):
                 chip["aiclk_mhz"] = reading.get("aiclk_mhz")
         return chips, "hwmon"
-    if cached:
+    # The cached readings outlive the device state that produced them, so only
+    # trust them while that state still says the board is healthy.
+    state = cache.get(SystemResourceService.DEVICE_STATE_CACHE_KEY) or {}
+    if cached and state.get("state") == "HEALTHY":
         return [dict(c) for c in cached], "tt-smi-cache"
     return None, "no-data"
 

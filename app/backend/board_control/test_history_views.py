@@ -197,9 +197,22 @@ class TestRecorderSampling:
             SystemResourceService.CHIP_READINGS_CACHE_KEY,
             [{"temp_c": 45.0, "power_w": 30.0, "aiclk_mhz": 1000.0}],
         )
+        cache.set(SystemResourceService.DEVICE_STATE_CACHE_KEY, {"state": "HEALTHY"})
         assert self._sample(hist, str(tmp_path / "none")) == "tt-smi-cache"
         points = hist.range("1h", 1000)["points"]
         assert len(points) == 1 and points[0]["box_power_w"] == 30.0
+
+    @pytest.mark.parametrize("state", [None, "NOT_PRESENT", "BAD_STATE"])
+    def test_cached_readings_ignored_unless_board_healthy(self, tmp_path, state):
+        hist = History()
+        cache.set(
+            SystemResourceService.CHIP_READINGS_CACHE_KEY,
+            [{"temp_c": 45.0, "power_w": 30.0, "aiclk_mhz": 1000.0}],
+        )
+        if state:
+            cache.set(SystemResourceService.DEVICE_STATE_CACHE_KEY, {"state": state})
+        assert self._sample(hist, str(tmp_path / "none")) == "no-data"
+        assert hist.range("1h", 1000)["points"] == []
 
     def test_recorder_never_starts_under_tests(self):
         with patch.object(history_recorder.threading, "Thread") as thread:
