@@ -4,8 +4,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { IconButton } from "@tenstorrent/vesper/icon-button";
-import { Gear } from "@tenstorrent/vesper/icons";
+import { Gear, Search } from "@tenstorrent/vesper/icons";
 import { Select } from "@tenstorrent/vesper/select";
+import { Tag } from "@tenstorrent/vesper/tag";
 import { Tooltip } from "@tenstorrent/vesper/tooltip";
 import { Typography } from "@tenstorrent/vesper/typography";
 import { fetchDeployedModelsInfo } from "@/src/api/modelsDeployedApis";
@@ -21,6 +22,7 @@ import { EmptyChat } from "./components/empty-chat";
 import { HistoryPanel } from "./components/history-panel";
 import { MessageList } from "./components/message-list";
 import { SettingsSheet } from "./components/settings-sheet";
+import { RESEARCH_DEPTHS, useResearchStatus } from "./research";
 import { DEFAULT_SETTINGS, useChat, type ModelSettings } from "./use-chat";
 
 export default function ChatPage() {
@@ -53,6 +55,10 @@ export default function ChatPage() {
   }, [defaultMaxTokens, model?.id]);
 
   const { isAgentAvailable } = useAgentAvailability(model?.id ?? null);
+  const researchStatus = useResearchStatus(
+    model?.id ?? null,
+    settingsOpen || settings.deepResearch
+  ).data;
 
   const hardwareContext = useMemo(() => {
     if (!deviceState || deviceState.state === "NOT_PRESENT") return null;
@@ -126,6 +132,26 @@ export default function ChatPage() {
             </div>
           )}
           <div className="ml-auto flex items-center gap-vesper-3">
+            {settings.deepResearch && (
+              <Tag
+                as="button"
+                type="button"
+                size="sm"
+                variant={
+                  researchStatus?.ok === false
+                    ? "danger-subtle"
+                    : "accent-subtle"
+                }
+                icon={<Search />}
+                onClick={() => setSettingsOpen(true)}
+              >
+                Deep research ·{" "}
+                {
+                  RESEARCH_DEPTHS.find((d) => d.id === settings.researchDepth)
+                    ?.label
+                }
+              </Tag>
+            )}
             <KnowledgeBasePicker
               className="w-56"
               value={ragDatasource}
@@ -154,6 +180,7 @@ export default function ChatPage() {
             messages={messages}
             streaming={chat.streaming}
             onRegenerate={() => void chat.regenerate()}
+            onResearchFinished={chat.saveResearchSummary}
           />
         )}
 
@@ -176,6 +203,7 @@ export default function ChatPage() {
         maxTokensLimit={sliderMax}
         supportsThinking={supportsThinking}
         searchAgentAvailable={isAgentAvailable}
+        researchStatus={researchStatus}
       />
     </div>
   );

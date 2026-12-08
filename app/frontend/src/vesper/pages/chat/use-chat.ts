@@ -11,6 +11,7 @@ import type {
   RagDataSource,
 } from "@/src/components/chatui/types";
 import { usePersistentState } from "@/src/components/chatui/usePersistentState";
+import { forgetResearch, startResearch, type ResearchDepth } from "./research";
 
 /** Stored under the same keys as the original chat page, so history carries over. */
 export interface ChatThread {
@@ -30,6 +31,9 @@ export interface ModelSettings {
   systemPrompt: string;
   thinking: boolean;
   searchAgent: boolean;
+  /** Answer with a cited deep research report instead of a chat reply. */
+  deepResearch: boolean;
+  researchDepth: ResearchDepth;
 }
 
 export const DEFAULT_SETTINGS: ModelSettings = {
@@ -41,6 +45,8 @@ export const DEFAULT_SETTINGS: ModelSettings = {
   systemPrompt: "",
   thinking: false,
   searchAgent: false,
+  deepResearch: false,
+  researchDepth: "standard",
 };
 
 const newThread = (): ChatThread => ({
@@ -168,6 +174,52 @@ export function useChat({
     ]
   );
 
+  /** Start a deep research job; its answer shows the job's progress and report. */
+  const research = useCallback(
+    async (target: ChatThread, question: string) => {
+      if (!modelId) return;
+      setStreaming(true);
+      try {
+        const job = await startResearch(
+          question,
+          settings.researchDepth,
+          modelId
+        );
+        updateMessages(target.id, (prev) => [
+          ...prev,
+          {
+            id: uuidv4(),
+            sender: "assistant",
+            text: "",
+            researchJobId: job.id,
+            modelName: modelName ?? undefined,
+          },
+        ]);
+      } catch (err) {
+        updateMessages(target.id, (prev) => [
+          ...prev,
+          {
+            id: uuidv4(),
+            sender: "assistant",
+            text: `Deep research couldn't start: ${err instanceof Error ? err.message : String(err)}`,
+          },
+        ]);
+      } finally {
+        setStreaming(false);
+      }
+    },
+    [modelId, modelName, settings.researchDepth, updateMessages]
+  );
+
+  /** A finished research answer's summary becomes its text, so follow-up turns can see it. */
+  const saveResearchSummary = useCallback(
+    (messageId: string, text: string) =>
+      updateMessages(thread.id, (prev) =>
+        prev.map((m) => (m.id === messageId ? { ...m, text } : m))
+      ),
+    [thread.id, updateMessages]
+  );
+
   const send = useCallback(
     async (text: string, files: FileData[] = []) => {
       if (!modelId || streaming || (!text.trim() && files.length === 0)) return;
@@ -193,9 +245,19 @@ export function useChat({
             : t
         )
       );
-      await infer(thread, history, text.trim(), files);
+      if (settings.deepResearch) await research(thread, text.trim());
+      else await infer(thread, history, text.trim(), files);
     },
-    [modelId, streaming, thread, ragDatasource, setThreads, infer]
+    [
+      modelId,
+      streaming,
+      thread,
+      ragDatasource,
+      setThreads,
+      infer,
+      research,
+      settings.deepResearch,
+    ]
   );
 
   /** Re-run the last reply. */
@@ -237,6 +299,12 @@ export function useChat({
 
   const deleteThread = useCallback(
     (id: string) => {
+      // reports live on the backend; remove the ones this chat started
+      safeThreads
+        .find((t) => t.id === id)
+        ?.messages?.forEach(
+          (m) => m.researchJobId && void forgetResearch(m.researchJobId)
+        );
       const remaining = safeThreads.filter((t) => t.id !== id);
       setThreads(remaining.length > 0 ? remaining : [newThread()]);
       setCurrentIndex(0);
@@ -250,6 +318,7 @@ export function useChat({
     streaming,
     send,
     regenerate,
+    saveResearchSummary,
     stop,
     startNewChat,
     selectThread,
