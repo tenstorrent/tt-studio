@@ -111,7 +111,14 @@ export function ApiKeys() {
           </Typography>
         )}
         {keys.data?.keys.map((key) => (
-          <KeyRow key={key.id} appKey={key} />
+          <KeyRow
+            key={key.id}
+            appKey={key}
+            onRevoked={(id) => {
+              // A revoked key's one-time secret is useless; stop showing it.
+              if (created?.key.id === id) setCreated(null);
+            }}
+          />
         ))}
       </div>
 
@@ -292,7 +299,13 @@ function NewKeySecret({
   );
 }
 
-function KeyRow({ appKey }: { appKey: AppKey }) {
+function KeyRow({
+  appKey,
+  onRevoked,
+}: {
+  appKey: AppKey;
+  onRevoked(id: string): void;
+}) {
   const queryClient = useQueryClient();
   const [confirmRevoke, setConfirmRevoke] = useState(false);
 
@@ -313,6 +326,7 @@ function KeyRow({ appKey }: { appKey: AppKey }) {
     mutationFn: () => revokeAppKey(appKey.id),
     onSuccess: async () => {
       setConfirmRevoke(false);
+      onRevoked(appKey.id);
       await refresh();
       addToast({
         variant: "success",
