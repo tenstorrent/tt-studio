@@ -108,6 +108,28 @@ def test_corrupt_store_is_set_aside_on_first_save(tmp_path, clock):
     assert broken.admit(secret)[1] is None
 
 
+def test_failed_save_keeps_corrupt_store_and_stays_closed(tmp_path, clock):
+    path = tmp_path / "app_keys.json"
+    path.write_text("{not json")
+    broken = AppKeyStore(path, clock=clock)
+    assert broken.fail_closed
+    real_replace = os.replace
+
+    def failing_swap(src, dst):
+        if str(src).endswith(".tmp"):
+            raise OSError("disk full")
+        return real_replace(src, dst)
+
+    with patch.object(app_keys.os, "replace", side_effect=failing_swap):
+        with pytest.raises(OSError):
+            broken.create("fresh")
+    assert path.read_text() == "{not json"
+    assert not list(tmp_path.glob("app_keys.json.corrupt-*"))
+    assert not list(tmp_path.glob("*.tmp"))
+    assert broken.fail_closed
+    assert broken.list() == []
+
+
 def test_read_error_is_retried_and_never_overwritten(store, clock):
     store.create("a")
     reloaded = AppKeyStore(store._path, clock=clock)

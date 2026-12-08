@@ -241,22 +241,24 @@ class AppKeyStore:
         if self._read_error:
             raise OSError("The app keys store can't be read; refusing to overwrite it")
 
-    def _set_corrupt_file_aside(self) -> None:
+    def _set_corrupt_file_aside(self) -> Path:
         stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(self._clock()))
         aside = self._path.with_name(f"{self._path.name}.corrupt-{stamp}")
         os.replace(self._path, aside)
-        logger.warning(f"Moved the unreadable app keys store aside to {aside.name}")
-        self._corrupt = False
-        self._loaded = True
+        return aside
 
     def _save(self) -> None:
-        """Atomically write the store, readable by this user only."""
+        """Atomically write the store, readable by this user only.
+
+        An unreadable store is only moved aside once its replacement is fully
+        written, and is put back if the swap fails, so a failed save never
+        loses it or reopens the endpoint.
+        """
         self._check_writable()
-        if self._corrupt:
-            self._set_corrupt_file_aside()
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_name(self._path.name + ".tmp")
         payload = json.dumps({"version": 1, "keys": self._keys}, indent=2)
+        aside = None
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -264,13 +266,24 @@ class AppKeyStore:
                 f.write(payload)
                 f.flush()
                 os.fsync(f.fileno())
+            if self._corrupt:
+                aside = self._set_corrupt_file_aside()
             os.replace(tmp, self._path)
         except OSError:
+            if aside is not None:
+                try:
+                    os.replace(aside, self._path)
+                except OSError:
+                    pass
             try:
                 os.unlink(tmp)
             except OSError:
                 pass
             raise
+        if aside is not None:
+            logger.warning(f"Moved the unreadable app keys store aside to {aside.name}")
+            self._corrupt = False
+            self._loaded = True
         self._last_saved = self._clock()
         self._dirty = False
 
