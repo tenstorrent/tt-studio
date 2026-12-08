@@ -143,6 +143,33 @@ class WholeBoardAllocatorTests(_IsolatedStoreMixin, TestCase):
         self.assertTrue(all(s["is_multi_chip"] for s in chip_status["slots"]))
 
 
+    def test_base_llama_8b_on_one_card_occupies_only_that_card(self):
+        # Llama-3.1-8B (base) has no p150 spec on a P300x2, but a run on one P300
+        # card is the QB2 paired-chip path and must leave the other card free.
+        allocator = self._make_allocator("P300x2")
+        dep = ModelDeployment.objects.create(
+            container_id="f" * 64,
+            container_name="Llama-3.1-8B",
+            model_name="Llama-3.1-8B",
+            device="p300",
+            device_id=2,
+            device_ids=[2, 3],
+            status="running",
+            port=20000,
+        )
+        with patch.object(allocator, "_get_active_deployments", return_value=[dep]), \
+             patch.object(allocator, "_get_external_occupancy", return_value={}):
+            chip_status = allocator.get_chip_status()
+            self.assertEqual(
+                allocator.allocate_chip_slot("Llama-3.1-8B-Instruct", manual_override=0), 0
+            )
+
+        self.assertEqual(
+            [s["status"] for s in chip_status["slots"]],
+            ["available", "available", "occupied", "occupied"],
+        )
+
+
 class WholeBoardDeployViewTests(_IsolatedStoreMixin, TestCase):
     def setUp(self):
         super().setUp()
@@ -297,6 +324,33 @@ class WholeBoardDeployViewTests(_IsolatedStoreMixin, TestCase):
         self.assertEqual(chat_mock.call_args.kwargs["device_id"], "0")
         dep = ModelDeployment.objects.filter(container_id="llama_job_1").first()
         self.assertEqual(dep.device_ids, [0])
+
+    def test_base_llama_8b_on_one_p300_card_keeps_the_card(self):
+        base_id = _find_impl_id("Llama-3.1-8B", ModelTypes.CHAT)
+        client = self._fake_docker_client()
+        chat_result = SimpleNamespace(
+            status="success", job_id="llama_base_card_1", message="ok", api_response={}
+        )
+        with patch("docker_control.views.detect_board_type", return_value="P300x2"), \
+             patch("docker_control.docker_utils.detect_board_type", return_value="P300x2"), \
+             patch("docker_control.chip_allocator.ChipSlotAllocator._detect_board_type", return_value="P300x2"), \
+             patch("docker_control.views.hugging_face_access_refusal", return_value=None), \
+             patch("docker_control.views.claim_service_port", return_value=(20000, None)), \
+             patch("docker_control.views.get_docker_client", return_value=client), \
+             patch("docker_control.docker_control_client.get_docker_client", return_value=client), \
+             patch("docker_control.views.start_chat_deployment", return_value=chat_result) as chat_mock, \
+             patch("docker_control.deployment_sync.start_deployment_sync"):
+            response = self.client.post(
+                "/docker/deploy/",
+                {"model_id": base_id, "weights_id": "", "device_id": "2,3"},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(chat_mock.call_args.kwargs["device"], "p300")
+        self.assertEqual(chat_mock.call_args.kwargs["device_id"], "2,3")
+        dep = ModelDeployment.objects.filter(container_id="llama_base_card_1").first()
+        self.assertEqual(dep.device_ids, [2, 3])
 
     def test_run_container_direct_call_records_all_slots_for_mesh_model(self):
         flux_impl = model_implmentations[self.flux_id]

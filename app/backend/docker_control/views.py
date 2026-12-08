@@ -831,9 +831,18 @@ class DeployView(APIView):
             # multi-chip board because they have no single-chip spec for the board's
             # constituent chip. The inference server then claims the full mesh, so we
             # must reserve and record every slot — even when device_id=0 was sent.
+            # Llama-3.1-8B on one P300 card (device_id 0,1 / 2,3) is the QB2
+            # paired-chip path below (--device p300). The base model has no p150
+            # spec, but that only makes an unpinned deploy whole-board, not this one.
+            llama_card_pair = (
+                board_type == "P300x2"
+                and _is_llama31_8b_model(impl.model_name)
+                and sorted(requested_device_ids) in ([0, 1], [2, 3])
+            )
             mesh_whole_board = (
                 impl.model_type != ModelTypes.TRAINING
                 and chips_required == 1
+                and not llama_card_pair
                 and deploys_whole_board(impl, board_type)
             )
             mandatory_whole_board = chips_required >= 4 or mesh_whole_board
@@ -934,7 +943,9 @@ class DeployView(APIView):
                 else:
                     device_id = allocator.allocate_chip_slot(
                         impl.model_name,
-                        manual_override=manual_device_id
+                        manual_override=manual_device_id,
+                        # The card pair is validated slot by slot below.
+                        chips_required=1 if llama_card_pair else None,
                     )
                     # If multiple device IDs were requested, validate every slot and pass
                     # them all to the inference server call; otherwise use the allocated slot.

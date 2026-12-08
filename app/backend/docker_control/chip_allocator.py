@@ -571,6 +571,10 @@ class ChipSlotAllocator:
         """True when a non-training catalog model has no single-chip spec on this board."""
         if self.total_slots <= 1 or self.board_type == "unknown":
             return False
+        # Llama-3.1-8B also runs on one P300 card (the QB2 paired-chip path); a
+        # whole-board run of it is still caught by its recorded p300x2 device.
+        if self.board_type == "P300x2" and "llama-3.1-8b" in (model_name or "").lower():
+            return False
         try:
             from docker_control.docker_utils import deploys_whole_board
             from shared_config.model_config import model_implmentations
