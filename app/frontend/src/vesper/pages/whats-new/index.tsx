@@ -19,6 +19,7 @@ import { Typography } from "@tenstorrent/vesper/typography";
 import { cn } from "@/src/lib/utils";
 import {
   useNews,
+  useRefreshNews,
   type NewsItem,
   type NewsKind,
 } from "@/src/vesper/hooks/use-news";
@@ -162,6 +163,7 @@ function NewsCard({
 
 export default function WhatsNewPage() {
   const news = useNews();
+  const refresh = useRefreshNews();
   const [kind, setKind] = useState<NewsKind>("release");
   const [who, setWho] = useState<Who>("all");
   const [topic, setTopic] = useState<string | null>(null);
@@ -206,6 +208,7 @@ export default function WhatsNewPage() {
   }, [items, kind, who, topic, query]);
 
   const source = safeExternalUrl(feed?.source);
+  const busy = news.isFetching || refresh.isPending || !!feed?.refreshing;
 
   return (
     <div className="min-h-full flex flex-col gap-vesper-6 px-vesper-16 py-vesper-6 text-left">
@@ -222,11 +225,9 @@ export default function WhatsNewPage() {
             type="button"
             size="sm"
             variant="subtle"
-            iconLeft={
-              <Reset className={cn(news.isFetching && "animate-spin")} />
-            }
-            disabled={news.isFetching}
-            onClick={() => void news.refetch()}
+            iconLeft={<Reset className={cn(busy && "animate-spin")} />}
+            disabled={busy}
+            onClick={() => refresh.mutate()}
           >
             Refresh
           </Button>
@@ -268,7 +269,9 @@ export default function WhatsNewPage() {
             <code className="font-vesper-mono">
               python run.py --switch {updates[0].version}
             </code>{" "}
-            from your checkout, or upgrade your pip install.
+            from a git checkout, or{" "}
+            <code className="font-vesper-mono">pipx upgrade tt-studio</code> if
+            you installed with pipx.
           </Typography>
           {updates.slice(0, 1).map((item) => (
             <NewsCard key={item.id} item={item} />
@@ -276,7 +279,7 @@ export default function WhatsNewPage() {
         </section>
       )}
 
-      {news.isLoading && (
+      {(news.isLoading || (feed?.refreshing && items.length === 0)) && (
         <div className="flex flex-col gap-vesper-3">
           {[0, 1, 2].map((i) => (
             <Skeleton key={i} className="h-32 rounded-vesper-4" />

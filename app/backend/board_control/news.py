@@ -40,6 +40,12 @@ FRESH_SECONDS = 30 * 60
 # again, so an offline box doesn't wait on the timeout for every page load.
 RETRY_SECONDS = 5 * 60
 TIMEOUT_SECONDS = 10
+# Wall-clock limit for one download (the timeout above is per read).
+DEADLINE_SECONDS = 30
+# A refresh asked for by the page (?refresh=1) at most this often.
+FORCE_MIN_SECONDS = 60
+# A refresh still "running" after this long is assumed stuck and replaced.
+STUCK_SECONDS = 120
 MAX_BODY_BYTES = 2 * 1024 * 1024
 MAX_ITEMS = 500
 
@@ -63,7 +69,11 @@ _MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)\s]*\)")
 _RELEASE_RE = re.compile(
     r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/releases/tag/([^/?#\s]+)/?$"
 )
-_PRERELEASE_RE = re.compile(r"(rc|alpha|beta|dev|pre|a|b)\d*", re.IGNORECASE)
+# A whole pre-release suffix: `rc1`, `rc.1`, `beta`, `dev3`, `a2`. Anything else
+# after the version (`-build1`, `-hotfix`) is not a pre-release.
+_PRERELEASE_RE = re.compile(
+    r"^(?:(rc|alpha|beta|dev|pre)[.-]?(\d*)|(a|b)[.-]?(\d+))$", re.IGNORECASE
+)
 
 
 class FeedError(Exception):
@@ -137,6 +147,17 @@ def unlink(value: str) -> str:
     return _MD_LINK_RE.sub(r"\1", value)
 
 
+def _plain(value: str) -> str:
+    """Markup stripped outside `code` spans; code spans are kept verbatim
+    (the page shows them as text, so `<tensor>` in code stays readable)."""
+    parts = value.split("`")
+    # an unmatched backtick: the text after it is not code
+    code = set(range(1, len(parts) - (len(parts) % 2 == 0), 2))
+    return "`".join(
+        part if i in code else unlink(strip_html(part)) for i, part in enumerate(parts)
+    )
+
+
 def tidy(value, limit: int) -> str:
     """Plain text, whitespace collapsed, at most ``limit`` characters.
 
@@ -145,7 +166,7 @@ def tidy(value, limit: int) -> str:
     """
     if not isinstance(value, str):
         return ""
-    flat = " ".join(unlink(strip_html(value)).split())
+    flat = " ".join(_plain(value).split())
     if len(flat) <= limit:
         return flat
     cut = flat[:limit]
@@ -183,8 +204,8 @@ def version_key(value) -> tuple | None:
     rest = value[match.end() :].split("+", 1)[0].lstrip("-._")
     pre = _PRERELEASE_RE.match(rest) if rest else None
     if pre:
-        digits = re.search(r"\d+", pre.group(0))
-        return tuple(nums), 0, int(digits.group(0)) if digits else 0
+        digits = pre.group(2) or pre.group(4) or "0"
+        return tuple(nums), 0, int(digits)
     return tuple(nums), 1, 0
 
 
@@ -224,60 +245,68 @@ def shape(feed: dict, current_version: str = "") -> list:
     items = []
     seen = set()
     for raw in feed.get("items", [])[:MAX_ITEMS]:
-        if not isinstance(raw, dict):
+        try:
+            item = _shape_item(raw, current_version)
+        except Exception as exc:  # one odd item never hides the rest
+            logger.debug(f"Skipping a news item that couldn't be read: {exc}")
             continue
-        url = _https(raw.get("url"))
-        if not url:
-            continue  # links open outside the app: https only
-        item_id = raw.get("id") if isinstance(raw.get("id"), str) else url
-        item_id = item_id[:MAX_ID_CHARS]
-        if item_id in seen:
-            continue
-        seen.add(item_id)
-
-        tags = [t for t in raw.get("tags") or [] if isinstance(t, str)]
-        tags = [t.strip().lower() for t in tags]
-        kind = next((k for k in KINDS if k in tags), "entry")
-        topics = []
-        for tag in tags:
-            if (
-                tag not in NON_TOPIC_TAGS
-                and len(tag) <= MAX_TOPIC_CHARS
-                and _TOPIC_RE.match(tag)
-                and tag not in topics
-            ):
-                topics.append(tag)
-
-        release = release_of(url) if kind == "release" else None
-        project, version = release if release else (None, None)
-        update = None
-        if project and project.lower() == TT_STUDIO_REPO and current_version:
-            update = is_behind(current_version, version)
-
-        date = raw.get("date_published")
-        if not (isinstance(date, str) and _DATE_RE.match(date.strip())):
-            date = None
-
-        title = tidy(raw.get("title"), TITLE_CHARS)
-        if not title:
-            continue
-        items.append(
-            {
-                "id": item_id,
-                "url": url,
-                "kind": kind,
-                "title": title,
-                "summary": tidy(raw.get("summary"), SUMMARY_CHARS),
-                "date": date.strip() if date else None,
-                "official": "official" in tags,
-                "topics": topics[:MAX_TOPICS],
-                "project": project,
-                "version": version,
-                # A TT-Studio release newer than the build running here.
-                "update": update,
-            }
-        )
+        if item and item["id"] not in seen:
+            seen.add(item["id"])
+            items.append(item)
     return items
+
+
+def _shape_item(raw, current_version: str) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    url = _https(raw.get("url"))
+    if not url:
+        return None  # links open outside the app: https only
+    item_id = raw.get("id") if isinstance(raw.get("id"), str) else url
+    item_id = item_id[:MAX_ID_CHARS]
+    raw_tags = raw.get("tags")
+    if not isinstance(raw_tags, list):
+        raw_tags = []
+    tags = [t for t in raw_tags if isinstance(t, str)]
+    tags = [t.strip().lower() for t in tags]
+    kind = next((k for k in KINDS if k in tags), "entry")
+    topics = []
+    for tag in tags:
+        if (
+            tag not in NON_TOPIC_TAGS
+            and len(tag) <= MAX_TOPIC_CHARS
+            and _TOPIC_RE.match(tag)
+            and tag not in topics
+        ):
+            topics.append(tag)
+
+    release = release_of(url) if kind == "release" else None
+    project, version = release if release else (None, None)
+    update = None
+    if project and project.lower() == TT_STUDIO_REPO and current_version:
+        update = is_behind(current_version, version)
+
+    date = raw.get("date_published")
+    if not (isinstance(date, str) and _DATE_RE.match(date.strip())):
+        date = None
+
+    title = tidy(raw.get("title"), TITLE_CHARS)
+    if not title:
+        return None
+    return {
+        "id": item_id,
+        "url": url,
+        "kind": kind,
+        "title": title,
+        "summary": tidy(raw.get("summary"), SUMMARY_CHARS),
+        "date": date.strip() if date else None,
+        "official": "official" in tags,
+        "topics": topics[:MAX_TOPICS],
+        "project": project,
+        "version": version,
+        # A TT-Studio release newer than the build running here.
+        "update": update,
+    }
 
 
 def source_of(feed: dict, url: str) -> str | None:
@@ -308,10 +337,13 @@ def fetch_feed(url: str) -> dict:
             if declared and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
                 raise FeedError("The news feed is too large.")
             body = bytearray()
-            for chunk in response.iter_content(64 * 1024):
+            deadline = time.monotonic() + DEADLINE_SECONDS
+            for chunk in response.iter_content(16 * 1024):
                 body.extend(chunk)
                 if len(body) > MAX_BODY_BYTES:
                     raise FeedError("The news feed is too large.")
+                if time.monotonic() > deadline:
+                    raise FeedError("The news feed took too long to download.")
     except requests.RequestException as exc:
         raise FeedError("Couldn't reach the news feed.") from exc
     try:
@@ -344,18 +376,70 @@ def _load() -> tuple:
         return None, None
 
 
+# The request path never waits on the network: requests are answered from
+# memory (or the disk copy) at once, and a stale copy is refreshed by a single
+# background thread. Under ASGI every sync view shares one thread, so a fetch
+# in the request would stall the rest of the API while the feed is slow.
 _lock = threading.Lock()
-# (monotonic time it was built, feed URL, payload)
-_cache: dict = {}
+_state: dict = {}
 
 
 def _clear_cache() -> None:
     with _lock:
-        _cache.clear()
+        _state.clear()
 
 
-def get_news() -> dict:
-    """``{items, updated, stale, source}``; on failure, also ``error``."""
+def _payload(feed, updated, stale, url, error=None) -> dict:
+    current = running_version()
+    payload = {
+        "items": shape(feed, current) if feed else [],
+        "updated": updated,
+        "stale": stale,
+        "source": source_of(feed, url) if feed else _https(url),
+        "current_version": current or None,
+    }
+    if error:
+        payload["error"] = error
+    return payload
+
+
+def _spawn(target, *args) -> None:
+    threading.Thread(target=target, args=args, daemon=True, name="news-feed").start()
+
+
+def _refresh(url: str) -> None:
+    """Fetch the feed and swap in the result; on failure keep the last copy."""
+    try:
+        try:
+            feed = fetch_feed(url)
+            _save(feed)
+            payload = _payload(feed, int(time.time()), False, url)
+            ok = True
+        except FeedError as exc:
+            logger.info(f"News feed unavailable: {exc}")
+            feed, updated = _load()
+            payload = _payload(feed, updated, True, url, str(exc))
+            ok = False
+    except Exception as exc:  # never leave the refresh marked as running
+        logger.error(f"Error refreshing the news feed: {exc}")
+        payload, ok = None, False
+    with _lock:
+        if _state.get("url") != url:
+            return  # the feed URL changed meanwhile
+        if payload is not None:
+            _state["payload"] = payload
+        _state["ok"] = ok
+        _state["checked_at"] = time.monotonic()
+        _state["refreshing_since"] = None
+
+
+def get_news(force: bool = False) -> dict:
+    """``{items, updated, stale, source, refreshing}``; on failure, ``error``.
+
+    Never blocks on the network. ``force`` asks for a refresh now (at most
+    once every ``FORCE_MIN_SECONDS``); the answer carries ``refreshing: true``
+    until the new copy is in, so the page knows to ask again shortly.
+    """
     url = feed_url()
     if not url:
         return {
@@ -363,35 +447,44 @@ def get_news() -> dict:
             "updated": None,
             "stale": False,
             "source": None,
+            "refreshing": False,
             "disabled": True,
         }
+    disk = None
     with _lock:
-        cached = _cache.get("entry")
-        if cached and cached["url"] == url:
-            ttl = RETRY_SECONDS if cached["payload"]["stale"] else FRESH_SECONDS
-            if time.monotonic() - cached["at"] < ttl:
-                return cached["payload"]
-
-        current = running_version()
-        error = None
-        try:
-            feed = fetch_feed(url)
-            _save(feed)
-            updated, stale = int(time.time()), False
-        except FeedError as exc:
-            logger.info(f"News feed unavailable: {exc}")
-            error = str(exc)
-            feed, updated = _load()
-            stale = True
-
-        payload = {
-            "items": shape(feed, current) if feed else [],
-            "updated": updated,
-            "stale": stale,
-            "source": source_of(feed, url) if feed else _https(url),
-            "current_version": current or None,
-        }
-        if error:
-            payload["error"] = error
-        _cache["entry"] = {"at": time.monotonic(), "url": url, "payload": payload}
-        return payload
+        loaded = _state.get("url") == url
+    if not loaded:
+        # The disk copy (a local read) answers until the first fetch is done.
+        feed, updated = _load()
+        disk = _payload(feed, updated, False, url)
+    now = time.monotonic()
+    start = False
+    with _lock:
+        if _state.get("url") != url:
+            _state.clear()
+            _state.update(
+                url=url,
+                payload=disk or _payload(None, None, False, url),
+                ok=False,
+                checked_at=None,
+                refreshing_since=None,
+                forced_at=None,
+            )
+        checked = _state["checked_at"]
+        ttl = FRESH_SECONDS if _state["ok"] else RETRY_SECONDS
+        due = checked is None or now - checked >= ttl
+        forced_at = _state["forced_at"]
+        if force and (forced_at is None or now - forced_at >= FORCE_MIN_SECONDS):
+            _state["forced_at"] = now
+            due = True
+        running = _state["refreshing_since"]
+        if running is not None and now - running < STUCK_SECONDS:
+            due = False
+        if due:
+            _state["refreshing_since"] = now
+            start = True
+        payload = dict(_state["payload"])
+        payload["refreshing"] = _state["refreshing_since"] is not None
+    if start:
+        _spawn(_refresh, url)
+    return payload

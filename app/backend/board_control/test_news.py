@@ -6,6 +6,7 @@
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -119,6 +120,37 @@ class ShapeTests(unittest.TestCase):
         self.assertIsNone(items[0]["date"])
         self.assertFalse(items[0]["official"])
 
+    def test_tags_that_are_not_a_list_are_ignored(self):
+        for tags in ("release", {"release": 1}, 7):
+            item = news.shape(_feed(_item(tags=tags)))[0]
+            self.assertEqual(item["kind"], "entry")
+            self.assertEqual(item["topics"], [])
+
+    def test_one_bad_item_does_not_hide_the_rest(self):
+        real = news.tidy
+
+        def tidy(value, limit):
+            if value == "explode":
+                raise ValueError("bad item")
+            return real(value, limit)
+
+        with patch.object(news, "tidy", side_effect=tidy):
+            items = news.shape(_feed(_item(id="a", title="explode"), _item(id="b")))
+        self.assertEqual([i["id"] for i in items], ["b"])
+
+    def test_code_spans_keep_html_looking_text(self):
+        item = news.shape(
+            _feed(
+                _item(
+                    summary="Use `ttnn.Tensor<bfloat16>` now <b>bold</b> [x](https://e.x)"
+                )
+            )
+        )[0]
+        self.assertEqual(item["summary"], "Use `ttnn.Tensor<bfloat16>` now bold x")
+        # an unmatched backtick doesn't shield what follows it
+        item = news.shape(_feed(_item(summary="a ` b <i>c</i>")))[0]
+        self.assertEqual(item["summary"], "a ` b c")
+
     def test_release_project_and_version(self):
         item = news.shape(
             _feed(
@@ -200,6 +232,12 @@ class VersionTests(unittest.TestCase):
         self.assertIs(news.is_behind("2.13.0.dev3+gabc123", "v2.13.0"), True)
         # a local build suffix is not a pre-release
         self.assertIs(news.is_behind("2.13.0+local", "v2.13.0"), False)
+        self.assertIs(news.is_behind("v2.13.0-beta", "v2.13.0"), True)
+        self.assertIs(news.is_behind("v2.13.0b1", "v2.13.0"), True)
+        # unrecognized suffixes are not pre-releases
+        self.assertIs(news.is_behind("v2.13.0-build1", "v2.13.0"), False)
+        self.assertIs(news.is_behind("v2.13.0-hotfix", "v2.13.0"), False)
+        self.assertIs(news.is_behind("v2.13.0-bar", "v2.13.0"), False)
 
     def test_non_versions(self):
         self.assertIsNone(news.is_behind("x", "v1"))
@@ -208,6 +246,12 @@ class VersionTests(unittest.TestCase):
 
 
 class FetchAndCacheTests(unittest.TestCase):
+    """The request path answers at once; refreshes run via ``_spawn``.
+
+    ``_spawn`` is patched to queue the refresh so each test decides when the
+    "background" work runs.
+    """
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.env = patch.dict(
@@ -220,11 +264,28 @@ class FetchAndCacheTests(unittest.TestCase):
         self.env.start()
         os.environ.pop(news.FEED_URL_ENV, None)
         news._clear_cache()
+        self.queued = []
+        self.spawn = patch.object(
+            news, "_spawn", side_effect=lambda f, *a: self.queued.append((f, a))
+        )
+        self.spawn.start()
+        self.get = patch("board_control.news.requests.get").start()
 
     def tearDown(self):
+        patch.stopall()
         news._clear_cache()
         self.env.stop()
         self.tmp.cleanup()
+
+    def run_queued(self):
+        while self.queued:
+            f, a = self.queued.pop(0)
+            f(*a)
+
+    def news_after_refresh(self, **kw):
+        news.get_news(**kw)
+        self.run_queued()
+        return news.get_news()
 
     def _body(self):
         return json.dumps(
@@ -238,76 +299,133 @@ class FetchAndCacheTests(unittest.TestCase):
             | {"home_page_url": "https://example.com/awesome/"}
         ).encode()
 
-    @patch("board_control.news.requests.get")
-    def test_fetches_shapes_and_caches(self, get):
-        get.return_value = _response(self._body())
+    def test_first_request_does_not_wait_for_the_network(self):
+        self.get.return_value = _response(self._body())
         first = news.get_news()
-        self.assertFalse(first["stale"])
-        self.assertEqual(first["items"][0]["update"], True)
-        self.assertEqual(first["source"], "https://example.com/awesome/")
-        self.assertEqual(first["current_version"], "v2.13.0")
-        self.assertNotIn("error", first)
+        self.assertEqual(first["items"], [])
+        self.assertTrue(first["refreshing"])
+        self.get.assert_not_called()  # the fetch is queued, not done inline
+        self.assertEqual(len(self.queued), 1)
+        # single flight: a second request doesn't start another refresh
+        news.get_news()
+        self.assertEqual(len(self.queued), 1)
+
+    def test_fetches_shapes_and_caches(self):
+        self.get.return_value = _response(self._body())
+        result = self.news_after_refresh()
+        self.assertFalse(result["stale"])
+        self.assertFalse(result["refreshing"])
+        self.assertEqual(result["items"][0]["update"], True)
+        self.assertEqual(result["source"], "https://example.com/awesome/")
+        self.assertEqual(result["current_version"], "v2.13.0")
+        self.assertNotIn("error", result)
         self.assertTrue(news.cache_file().exists())
-        # the second call is served from memory
-        self.assertEqual(news.get_news(), first)
-        self.assertEqual(get.call_count, 1)
-        _, kwargs = get.call_args
+        # fresh: later requests start no refresh
+        news.get_news()
+        self.assertEqual(self.queued, [])
+        self.assertEqual(self.get.call_count, 1)
+        _, kwargs = self.get.call_args
         self.assertEqual(kwargs["timeout"], news.TIMEOUT_SECONDS)
         self.assertFalse(kwargs["allow_redirects"])
 
-    @patch("board_control.news.requests.get")
-    def test_falls_back_to_the_last_good_copy(self, get):
-        get.return_value = _response(self._body())
-        news.get_news()
+    def test_disk_copy_answers_before_the_first_fetch(self):
+        self.get.return_value = _response(self._body())
+        self.news_after_refresh()
+        news._clear_cache()  # e.g. a backend restart
+        first = news.get_news()
+        self.assertEqual(len(first["items"]), 1)
+        self.assertTrue(first["refreshing"])
+
+    def test_falls_back_to_the_last_good_copy(self):
+        self.get.return_value = _response(self._body())
+        self.news_after_refresh()
         news._clear_cache()
-        get.side_effect = requests.ConnectionError("offline")
-        stale = news.get_news()
+        self.get.side_effect = requests.ConnectionError("offline")
+        stale = self.news_after_refresh()
         self.assertTrue(stale["stale"])
         self.assertEqual(len(stale["items"]), 1)
         self.assertIsInstance(stale["updated"], int)
         self.assertIn("error", stale)
 
-    @patch("board_control.news.requests.get")
-    def test_no_copy_and_offline_is_empty_not_an_exception(self, get):
-        get.side_effect = requests.Timeout("slow")
-        result = news.get_news()
+    def test_no_copy_and_offline_is_empty_not_an_exception(self):
+        self.get.side_effect = requests.Timeout("slow")
+        result = self.news_after_refresh()
         self.assertEqual(result["items"], [])
         self.assertTrue(result["stale"])
         self.assertIsNone(result["updated"])
         self.assertEqual(result["error"], "Couldn't reach the news feed.")
-        # failures are retried after a short pause, not on every request
+        # failures are retried after a pause, not on every request
         news.get_news()
-        self.assertEqual(get.call_count, 1)
+        self.assertEqual(self.queued, [])
 
-    @patch("board_control.news.requests.get")
-    def test_disabled_feed_makes_no_request(self, get):
+    def test_an_unexpected_error_does_not_wedge_the_refresh(self):
+        self.get.side_effect = RuntimeError("boom")
+        result = self.news_after_refresh()
+        self.assertFalse(result["refreshing"])
+
+    def test_forced_refresh_is_rate_limited(self):
+        self.get.return_value = _response(self._body())
+        self.news_after_refresh()
+        self.get.return_value = _response(self._body())
+        forced = news.get_news(force=True)
+        self.assertTrue(forced["refreshing"])
+        self.run_queued()
+        self.assertEqual(self.get.call_count, 2)
+        # a second forced refresh within the window is ignored
+        again = news.get_news(force=True)
+        self.assertFalse(again["refreshing"])
+        self.assertEqual(self.queued, [])
+        with patch.object(news.time, "monotonic", return_value=time.monotonic() + 61):
+            self.assertTrue(news.get_news(force=True)["refreshing"])
+
+    def test_stuck_refresh_is_replaced(self):
+        news.get_news()
+        self.queued.clear()  # the refresh never finishes
+        news.get_news()
+        self.assertEqual(self.queued, [])
+        later = time.monotonic() + news.STUCK_SECONDS + 1
+        with patch.object(news.time, "monotonic", return_value=later):
+            news.get_news()
+        self.assertEqual(len(self.queued), 1)
+
+    def test_disabled_feed_makes_no_request(self):
         with patch.dict(os.environ, {news.FEED_URL_ENV: ""}):
             result = news.get_news()
         self.assertTrue(result["disabled"])
         self.assertEqual(result["items"], [])
-        get.assert_not_called()
+        self.assertEqual(self.queued, [])
+        self.get.assert_not_called()
 
-    @patch("board_control.news.requests.get")
-    def test_feed_url_override_must_be_https(self, get):
+    def test_feed_url_override_must_be_https(self):
         with patch.dict(
             os.environ, {news.FEED_URL_ENV: "http://mirror.example/feed.json"}
         ):
-            result = news.get_news()
+            result = self.news_after_refresh()
         self.assertIn("https", result["error"])
-        get.assert_not_called()
+        self.get.assert_not_called()
 
-    @patch("board_control.news.requests.get")
-    def test_oversized_body_is_rejected(self, get):
-        get.return_value = _response(b" " * (news.MAX_BODY_BYTES + 10))
-        self.assertEqual(news.get_news()["error"], "The news feed is too large.")
+    def test_oversized_body_is_rejected(self):
+        self.get.return_value = _response(b" " * (news.MAX_BODY_BYTES + 10))
+        self.assertEqual(
+            self.news_after_refresh()["error"], "The news feed is too large."
+        )
         news._clear_cache()
-        get.return_value = _response(
+        self.get.return_value = _response(
             b"{}", headers={"Content-Length": str(news.MAX_BODY_BYTES + 1)}
         )
-        self.assertEqual(news.get_news()["error"], "The news feed is too large.")
+        self.assertEqual(
+            self.news_after_refresh()["error"], "The news feed is too large."
+        )
 
-    @patch("board_control.news.requests.get")
-    def test_invalid_bodies_are_rejected(self, get):
+    def test_slow_download_hits_the_deadline(self):
+        self.get.return_value = _response(b" " * (64 * 1024))
+        ticks = iter(range(0, 10_000, news.DEADLINE_SECONDS))
+        with patch.object(news.time, "monotonic", side_effect=lambda: next(ticks)):
+            with self.assertRaises(news.FeedError) as ctx:
+                news.fetch_feed(news.DEFAULT_FEED_URL)
+        self.assertIn("too long", str(ctx.exception))
+
+    def test_invalid_bodies_are_rejected(self):
         cases = [
             (_response(b"<html>not json</html>"), "The news feed isn't valid JSON."),
             (
@@ -320,8 +438,8 @@ class FetchAndCacheTests(unittest.TestCase):
         ]
         for resp, error in cases:
             news._clear_cache()
-            get.return_value = resp
-            result = news.get_news()
+            self.get.return_value = resp
+            result = self.news_after_refresh()
             self.assertEqual(result["error"], error)
             self.assertEqual(result["items"], [])
         self.assertFalse(news.cache_file().exists())

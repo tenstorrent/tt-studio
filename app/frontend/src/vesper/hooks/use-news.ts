@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import axios from "axios";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQueryClient, useQuery } from "@tanstack/react-query";
 
 export type NewsKind = "release" | "entry" | "article";
 
@@ -33,6 +33,8 @@ export interface NewsFeed {
   /** The feed's home page */
   source: string | null;
   current_version?: string | null;
+  /** The backend is fetching a newer copy; ask again shortly */
+  refreshing?: boolean;
   /** The feed is turned off (TT_NEWS_FEED_URL is empty) */
   disabled?: boolean;
   error?: string;
@@ -40,18 +42,37 @@ export interface NewsFeed {
 
 export const NEWS_QUERY_KEY = ["news"];
 
-async function fetchNews() {
-  const { data } = await axios.get<NewsFeed>("/board-api/news/");
+/** While the backend refreshes, poll this often for the new copy */
+const REFRESHING_POLL_MS = 3_000;
+
+async function fetchNews(refresh = false) {
+  const { data } = await axios.get<NewsFeed>("/board-api/news/", {
+    params: refresh ? { refresh: 1 } : undefined,
+  });
   return data;
 }
 
-/** What's new in the Tenstorrent ecosystem. The backend caches it for 30 min. */
+/**
+ * What's new in the Tenstorrent ecosystem. The backend answers from its copy
+ * at once and refreshes in the background; while `refreshing`, this polls
+ * until the new copy is in.
+ */
 export function useNews() {
   return useQuery({
     queryKey: NEWS_QUERY_KEY,
-    queryFn: fetchNews,
+    queryFn: () => fetchNews(),
     staleTime: 15 * 60_000,
-    refetchInterval: 30 * 60_000,
+    refetchInterval: (query: { state: { data?: NewsFeed } }) =>
+      query.state.data?.refreshing ? REFRESHING_POLL_MS : 30 * 60_000,
     refetchOnWindowFocus: false,
+  });
+}
+
+/** Ask the backend to fetch the feed now (it rate-limits how often). */
+export function useRefreshNews() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => fetchNews(true),
+    onSuccess: (data) => queryClient.setQueryData(NEWS_QUERY_KEY, data),
   });
 }
