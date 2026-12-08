@@ -105,10 +105,20 @@ const components: Components = {
 };
 
 /** Assistant replies rendered as markdown, in vesper styles. */
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
+export const Markdown = memo(function Markdown({
+  text,
+  overrides,
+}: {
+  text: string;
+  /** Replaces some of the renderers (e.g. links and images for untrusted reports). */
+  overrides?: Components;
+}) {
   return (
     <div className="flex flex-col gap-vesper-3 min-w-0">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={overrides ? { ...components, ...overrides } : components}
+      >
         {text}
       </ReactMarkdown>
     </div>
