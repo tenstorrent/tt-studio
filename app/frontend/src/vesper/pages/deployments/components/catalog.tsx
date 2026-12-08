@@ -17,8 +17,8 @@ import { getModelTask } from "@/src/vesper/utils/models";
 import {
   applyCatalogFilters,
   DEFAULT_FILTERS,
+  getCatalogAction,
   getCompatibleModels,
-  getDeployability,
   getModelTags,
   type CatalogFilters,
 } from "../utils";
@@ -123,7 +123,10 @@ export function Catalog({
       <HfLookupModal
         open={hfLookupOpen}
         onOpenChange={setHfLookupOpen}
+        chipStatus={chipStatus}
+        inFlightByModel={inFlightByModel}
         onSelectModel={onSelectModel}
+        onSelectDeployment={onSelectDeployment}
       />
 
       {tab === "models" && loading && (
@@ -150,13 +153,16 @@ export function Catalog({
       {showModels && filtered.length > 0 && (
         <ul className="grid grid-cols-[repeat(auto-fill,minmax(17rem,1fr))] gap-vesper-6">
           {filtered.map((model) => {
-            const inFlight = inFlightByModel.get(model.id);
-            const deployability = getDeployability(model, chipStatus);
+            const action = getCatalogAction(
+              model,
+              chipStatus,
+              inFlightByModel.get(model.id)
+            );
             return (
               <li key={model.id}>
                 <CatalogCard
                   task={getModelTask(model)}
-                  devices={deployability.devices}
+                  devices={action.devices}
                   icon={
                     <ModelLogo
                       hfModelId={model.hf_model_id}
@@ -166,12 +172,12 @@ export function Catalog({
                   }
                   name={model.name}
                   tags={getModelTags(model)}
-                  status={inFlight ? "Deploying" : undefined}
-                  disabled={!inFlight && !deployability.fits}
-                  disabledReason={deployability.reason}
+                  status={action.inFlight ? "Deploying" : undefined}
+                  disabled={action.disabled}
+                  disabledReason={action.disabledReason}
                   onSelect={() =>
-                    inFlight
-                      ? onSelectDeployment(inFlight)
+                    action.inFlight
+                      ? onSelectDeployment(action.inFlight)
                       : onSelectModel(model)
                   }
                 />

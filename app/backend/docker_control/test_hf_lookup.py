@@ -7,7 +7,9 @@ The parsing cases mirror the frontend's (``src/vesper/utils/hf-input.ts``) so th
 browser and the server accept and refuse the same input.
 """
 
+import asyncio
 import json
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -363,9 +365,13 @@ def test_cache_never_holds_the_token():
 FACTS = {"exists": True, "gated": True, "has_access": False, "error": None}
 
 
+def _lookup(*args, **kwargs):
+    return asyncio.run(hf_lookup.lookup(*args, **kwargs))
+
+
 def test_lookup_rejects_bad_input_with_a_json_error():
     rows = MagicMock()
-    code, body = hf_lookup.lookup("../../etc/passwd", rows, FAKE_TOKEN)
+    code, body = _lookup("../../etc/passwd", rows, FAKE_TOKEN)
     assert code == 400
     assert body["error"]
     rows.assert_not_called()
@@ -373,7 +379,7 @@ def test_lookup_rejects_bad_input_with_a_json_error():
 
 def test_lookup_returns_matches_and_facts_without_the_token():
     with patch.object(hf_lookup, "cached_hf_facts", return_value=dict(FACTS)) as facts:
-        code, body = hf_lookup.lookup(
+        code, body = _lookup(
             "https://huggingface.co/meta-llama/llama-3.1-8b-instruct/tree/main",
             lambda: ROWS,
             FAKE_TOKEN,
@@ -393,7 +399,7 @@ def test_lookup_survives_a_catalog_failure():
         raise RuntimeError("tt-smi missing")
 
     with patch.object(hf_lookup, "cached_hf_facts", return_value=dict(FACTS)):
-        code, body = hf_lookup.lookup("owner/model", broken, None)
+        code, body = _lookup("owner/model", broken, None)
     assert code == 200
     assert body["matches"] == []
     assert body["catalog_error"]
@@ -408,10 +414,44 @@ def test_lookup_end_to_end_never_returns_the_token():
         ),
         patch.object(hf_lookup, "check_hf_repos", MagicMock(return_value=probe)),
     ):
-        code, body = hf_lookup.lookup("hf.co/owner/model", lambda: ROWS, FAKE_TOKEN)
+        code, body = _lookup("hf.co/owner/model", lambda: ROWS, FAKE_TOKEN)
     assert code == 200
     assert body["hf"]["has_access"] is False
     assert FAKE_TOKEN not in json.dumps(body)
+
+
+def test_lookup_has_a_wall_clock_deadline():
+    def stuck(*_):
+        # Outlives the deadline (asyncio.run then waits for it to finish).
+        threading.Event().wait(0.3)
+        return ROWS
+
+    with patch.object(hf_lookup, "cached_hf_facts", side_effect=stuck):
+        code, body = _lookup("owner/model", stuck, None, deadline_s=0.05)
+    assert code == 200
+    assert body["matches"] == []
+    assert "too long" in body["catalog_error"]
+    assert "too long" in body["hf"]["error"]
+    assert body["hf"]["exists"] is None
+
+
+def test_catalog_and_hub_run_side_by_side():
+    # Each half waits for the other to start: only concurrent runs finish in time.
+    started = threading.Barrier(2, timeout=2)
+
+    def rows():
+        started.wait()
+        return ROWS
+
+    def facts(*_):
+        started.wait()
+        return dict(FACTS)
+
+    with patch.object(hf_lookup, "cached_hf_facts", side_effect=facts):
+        code, body = _lookup("owner/model", rows, None, deadline_s=3)
+    assert code == 200
+    assert body["catalog_error"] is None
+    assert body["hf"] == FACTS
 
 
 @pytest.mark.parametrize(
@@ -424,7 +464,7 @@ def test_lookup_end_to_end_never_returns_the_token():
         ("http://hf-mirror.example", "https://huggingface.co"),
     ],
 )
-def test_hf_endpoint_honors_the_env_var(monkeypatch, value, expected):
+def test_hf_endpoint_honors_the_env_var(monkeypatch, caplog, value, expected):
     from api import hf_access
 
     if value is None:
@@ -432,3 +472,5 @@ def test_hf_endpoint_honors_the_env_var(monkeypatch, value, expected):
     else:
         monkeypatch.setenv("HF_ENDPOINT", value)
     assert hf_access._hf_endpoint() == expected
+    rejected = bool(value) and expected != value.rstrip("/")
+    assert ("Ignoring HF_ENDPOINT" in caplog.text) is rejected

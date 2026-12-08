@@ -12,6 +12,7 @@ The parsing rules match ``app/frontend/src/vesper/utils/hf-input.ts``; keep them
 The HF token is only ever sent to Hugging Face, never returned to the caller.
 """
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -39,6 +40,8 @@ REQUEST_TIMEOUT_S = 10
 # well under this.
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_REDIRECTS = 3
+# Wall-clock bound on one lookup (catalog listing and Hub calls run side by side).
+LOOKUP_DEADLINE_S = 25
 CACHE_TTL_S = 300
 CACHE_MAX_ENTRIES = 128
 MAX_TEXT_FIELD = 200
@@ -183,9 +186,8 @@ _ACCESS_FROM_STATUS = {
 }
 
 
-def fetch_hf_facts(repo: str, token: str | None) -> dict:
-    """What the Hub says about ``repo``. Never raises; problems land in ``error``."""
-    facts = {
+def _unknown_facts() -> dict:
+    return {
         "exists": None,
         "gated": None,
         "has_access": None,
@@ -195,6 +197,11 @@ def fetch_hf_facts(repo: str, token: str | None) -> dict:
         "license": None,
         "error": None,
     }
+
+
+def fetch_hf_facts(repo: str, token: str | None) -> dict:
+    """What the Hub says about ``repo``. Never raises; problems land in ``error``."""
+    facts = _unknown_facts()
     try:
         code, meta = _get_json(f"{HF_ENDPOINT}/api/models/{repo}?blobs=true", token)
     except requests.Timeout:
@@ -270,28 +277,50 @@ def clear_cache() -> None:
         _cache.clear()
 
 
-def lookup(
-    text, catalog_rows: Callable[[], list[dict]], token: str | None
+async def lookup(
+    text,
+    catalog_rows: Callable[[], list[dict]],
+    token: str | None,
+    deadline_s: float = LOOKUP_DEADLINE_S,
 ) -> tuple[int, dict]:
     """HTTP status and body for ``GET hf-lookup/?repo=<text>``.
 
-    ``catalog_rows`` lists the deployable models as ContainersView does. The token
-    is only passed on to Hugging Face; nothing here puts it in the body.
+    ``catalog_rows`` lists the deployable models as ContainersView does. Both it and
+    the Hub calls block, so they run in worker threads, side by side, under one
+    wall-clock deadline: the event loop serving every other request never waits on
+    them. The token is only passed on to Hugging Face; nothing here puts it in the
+    body.
     """
     repo = parse_model_input(text)
     if repo is None:
         return 400, {"error": "Paste a Hugging Face model link or an owner/name id."}
-    catalog_error = None
-    try:
-        matches = match_catalog(repo, catalog_rows())
-    except Exception as e:  # noqa: BLE001 - the catalog is best-effort here
-        logger.warning(f"hf-lookup: could not list the catalog: {e}")
-        matches = []
-        catalog_error = "Couldn't read the model catalog."
+
+    async def matches():
+        try:
+            rows = await asyncio.wait_for(asyncio.to_thread(catalog_rows), deadline_s)
+            return match_catalog(repo, rows), None
+        except TimeoutError:
+            logger.warning("hf-lookup: listing the catalog timed out")
+            return [], "Listing the model catalog took too long."
+        except Exception as e:  # noqa: BLE001 - the catalog is best-effort here
+            logger.warning(f"hf-lookup: could not list the catalog: {e}")
+            return [], "Couldn't read the model catalog."
+
+    async def facts():
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(cached_hf_facts, repo, token), deadline_s
+            )
+        except TimeoutError:
+            out = _unknown_facts()
+            out["error"] = "Hugging Face took too long to answer. Try again shortly."
+            return out
+
+    (found, catalog_error), hf = await asyncio.gather(matches(), facts())
     return 200, {
         "repo": repo,
         "hf_url": hf_page_url(repo),
-        "matches": matches,
+        "matches": found,
         "catalog_error": catalog_error,
-        "hf": cached_hf_facts(repo, token),
+        "hf": hf,
     }

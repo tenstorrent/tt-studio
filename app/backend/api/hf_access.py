@@ -7,6 +7,7 @@ Ports the CLI check from run.py into the backend so the UI can render
 per-model status in the Welcome flow and Settings dialog.
 """
 
+import logging
 import os
 
 import requests
@@ -21,9 +22,14 @@ def _hf_endpoint() -> str:
     value = (os.environ.get("HF_ENDPOINT") or "").strip().rstrip("/")
     if value.startswith("https://"):
         return value
+    if value:
+        logging.getLogger(__name__).warning(
+            "Ignoring HF_ENDPOINT: it must be an https URL. Using https://huggingface.co."
+        )
     return "https://huggingface.co"
 
 
+# Resolved once at import, so a rejected value is reported once.
 HF_ENDPOINT = _hf_endpoint()
 
 

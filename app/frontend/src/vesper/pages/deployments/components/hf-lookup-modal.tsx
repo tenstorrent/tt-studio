@@ -20,10 +20,12 @@ import {
   type HfLookup,
   type HfRepoFacts,
 } from "@/src/vesper/hooks/use-hf-lookup";
-import type { CatalogModel } from "@/src/vesper/types";
+import type { ChipStatus } from "@/src/types/chipStatus";
+import type { CatalogModel, DeploymentItem } from "@/src/vesper/types";
 import { formatFileSize } from "@/src/vesper/utils/format";
 import { hfPageUrl, parseModelInput } from "@/src/vesper/utils/hf-input";
 import { getModelTask } from "@/src/vesper/utils/models";
+import { getCatalogAction } from "../utils";
 
 const LINK_CLASS = "underline text-vesper-text-link-default";
 
@@ -53,6 +55,8 @@ function accessText(facts: HfRepoFacts) {
   if (!facts.gated) return "Open";
   if (facts.has_access) return "Gated, your token has access";
   if (facts.access_status === "no_token") return "Gated, no token saved";
+  if (facts.access_status === "auth_failed")
+    return "Your saved Hugging Face token is invalid";
   if (facts.has_access === false) return "Gated, your token has no access";
   return "Gated, access unknown";
 }
@@ -78,52 +82,87 @@ function compatibilityText(model: CatalogModel) {
   return `Not supported on ${model.current_board}`;
 }
 
+interface MatchActions {
+  chipStatus: ChipStatus | null;
+  /** Deploys in flight, by catalog model id */
+  inFlightByModel: Map<string, DeploymentItem>;
+  onDeploy(model: CatalogModel): void;
+  onOpenDeployment(item: DeploymentItem): void;
+}
+
 function Matches({
   matches,
+  chipStatus,
+  inFlightByModel,
   onDeploy,
-}: {
-  matches: CatalogModel[];
-  onDeploy(model: CatalogModel): void;
-}) {
+  onOpenDeployment,
+}: MatchActions & { matches: CatalogModel[] }) {
   return (
     <ul className="flex flex-col gap-vesper-3">
-      {matches.map((model) => (
-        <li
-          key={model.id}
-          className="flex items-center gap-vesper-3 rounded-vesper-2 border border-vesper-border-secondary p-vesper-4"
-        >
-          <ModelLogo
-            hfModelId={model.hf_model_id}
-            modelName={model.name}
-            className="w-6 h-6 shrink-0"
-          />
-          <div className="flex-1 min-w-0 flex flex-col gap-vesper-1">
-            <Typography
-              variant="label-md"
-              className="text-vesper-text-primary truncate"
-            >
-              {model.name}
-            </Typography>
-            <div className="flex flex-wrap items-center gap-vesper-2">
-              <Tag size="sm">{getModelTask(model)}</Tag>
-              {model.source === "community" && <Tag size="sm">Community</Tag>}
-              <Typography
-                variant="copy-xs"
-                className="text-vesper-text-tertiary"
-              >
-                {compatibilityText(model)}
-              </Typography>
-            </div>
-          </div>
-          <Button
-            size="sm"
-            disabled={model.is_compatible === false}
-            onClick={() => onDeploy(model)}
+      {matches.map((model) => {
+        // the same rules as the model's catalog card
+        const action = getCatalogAction(
+          model,
+          chipStatus,
+          inFlightByModel.get(model.id)
+        );
+        const incompatible = model.is_compatible === false;
+        const note = incompatible
+          ? null
+          : action.inFlight
+            ? "Deploying now"
+            : action.disabledReason;
+        return (
+          <li
+            key={model.id}
+            className="flex items-center gap-vesper-3 rounded-vesper-2 border border-vesper-border-secondary p-vesper-4"
           >
-            Deploy
-          </Button>
-        </li>
-      ))}
+            <ModelLogo
+              hfModelId={model.hf_model_id}
+              modelName={model.name}
+              className="w-6 h-6 shrink-0"
+            />
+            <div className="flex-1 min-w-0 flex flex-col gap-vesper-1">
+              <Typography
+                variant="label-md"
+                className="text-vesper-text-primary truncate"
+              >
+                {model.name}
+              </Typography>
+              <div className="flex flex-wrap items-center gap-vesper-2">
+                <Tag size="sm">{getModelTask(model)}</Tag>
+                {model.source === "community" && <Tag size="sm">Community</Tag>}
+                <Typography
+                  variant="copy-xs"
+                  className="text-vesper-text-tertiary"
+                >
+                  {compatibilityText(model)}
+                </Typography>
+              </div>
+              {note && (
+                <Typography
+                  variant="copy-xs"
+                  className="text-vesper-text-secondary"
+                >
+                  {note}
+                </Typography>
+              )}
+            </div>
+            <Button
+              size="sm"
+              variant={action.inFlight ? "tertiary" : "primary"}
+              disabled={incompatible || action.disabled}
+              onClick={() =>
+                action.inFlight
+                  ? onOpenDeployment(action.inFlight)
+                  : onDeploy(model)
+              }
+            >
+              {action.inFlight ? "View" : "Deploy"}
+            </Button>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -131,11 +170,10 @@ function Matches({
 function LookupResult({
   repo,
   data,
-  onDeploy,
-}: {
+  ...actions
+}: MatchActions & {
   repo: string;
   data: HfLookup;
-  onDeploy(model: CatalogModel): void;
 }) {
   const navigate = useNavigate();
   const { hf, matches } = data;
@@ -158,7 +196,7 @@ function LookupResult({
           <Typography variant="copy-sm" className="text-vesper-text-secondary">
             {hfLink} is in the TT-Studio catalog.
           </Typography>
-          <Matches matches={matches} onDeploy={onDeploy} />
+          <Matches matches={matches} {...actions} />
         </>
       ) : (
         <Admonition variant="info" size="sm" subtle>
@@ -174,12 +212,19 @@ function LookupResult({
         </Admonition>
       )}
 
-      {hf.exists === false && (
-        <Admonition variant="warning" size="sm" subtle>
-          Hugging Face has no public model named {repo}. Check the link; a
-          private repo only shows up for a token that can read it.
-        </Admonition>
-      )}
+      {hf.exists === false &&
+        (matches.length > 0 ? (
+          // the catalog knows it, so the repo was likely renamed or made private
+          <Typography variant="copy-xs" className="text-vesper-text-tertiary">
+            Hugging Face doesn&apos;t list {repo} publicly right now, so its
+            details aren&apos;t shown here.
+          </Typography>
+        ) : (
+          <Admonition variant="warning" size="sm" subtle>
+            Hugging Face has no public model named {repo}. Check the link; a
+            private repo only shows up for a token that can read it.
+          </Admonition>
+        ))}
 
       {hf.exists && (
         <>
@@ -239,12 +284,20 @@ function LookupResult({
 export function HfLookupModal({
   open,
   onOpenChange,
+  chipStatus,
+  inFlightByModel,
   onSelectModel,
+  onSelectDeployment,
 }: {
   open: boolean;
   onOpenChange(open: boolean): void;
+  chipStatus: ChipStatus | null;
+  /** Deploys in flight, by catalog model id */
+  inFlightByModel: Map<string, DeploymentItem>;
   /** Starts the deploy flow for a catalog match */
   onSelectModel(model: CatalogModel): void;
+  /** Opens a match's deploy that is already in flight */
+  onSelectDeployment(item: DeploymentItem): void;
 }) {
   const [text, setText] = useState("");
   const [invalid, setInvalid] = useState(false);
@@ -254,13 +307,25 @@ export function HfLookupModal({
   const submit = () => {
     const parsed = parseModelInput(text);
     setInvalid(parsed === null);
+    // the same repo again: ask again, e.g. after a failure
+    if (parsed && parsed.toLowerCase() === repo?.toLowerCase()) {
+      void lookup.refetch();
+    }
     setRepo(parsed);
+  };
+
+  // start fresh next time it opens
+  const close = () => {
+    setText("");
+    setInvalid(false);
+    setRepo(null);
+    onOpenChange(false);
   };
 
   return (
     <Modal
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(next) => (next ? onOpenChange(true) : close())}
       title="From Hugging Face"
       description="Paste a Hugging Face model link or an owner/name id to see whether TT-Studio can deploy it."
       width={560}
@@ -301,7 +366,7 @@ export function HfLookupModal({
 
       {repo && (
         <div className="pt-vesper-6">
-          {lookup.isPending ? (
+          {lookup.isFetching || lookup.isPending ? (
             <Skeleton height={120} className="rounded-vesper-2" />
           ) : lookup.isError ? (
             <Admonition variant="danger" size="sm">
@@ -311,9 +376,15 @@ export function HfLookupModal({
             <LookupResult
               repo={repo}
               data={lookup.data}
+              chipStatus={chipStatus}
+              inFlightByModel={inFlightByModel}
               onDeploy={(model) => {
-                onOpenChange(false);
+                close();
                 onSelectModel(model);
+              }}
+              onOpenDeployment={(item) => {
+                close();
+                onSelectDeployment(item);
               }}
             />
           )}

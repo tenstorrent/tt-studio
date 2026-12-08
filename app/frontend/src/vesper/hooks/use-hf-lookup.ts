@@ -42,7 +42,12 @@ export function useHfLookup(repo: string | null) {
     queryKey: ["hf-lookup", repo?.toLowerCase()],
     queryFn: () => fetchHfLookup(repo!),
     enabled: !!repo,
-    staleTime: 5 * 60_000,
+    // An answer that couldn't reach the Hub or the catalog is worth asking
+    // again at once (the backend doesn't cache those either)
+    staleTime: (query) => {
+      const data = query.state.data;
+      return data && !data.hf.error && !data.catalog_error ? 5 * 60_000 : 0;
+    },
     retry: false,
   });
 }
