@@ -22,6 +22,7 @@ import {
   revokeAppKey,
   updateAppKey,
   type AppKey,
+  type AppKeyAuthMode,
   type CreateAppKeyResponse,
 } from "@/src/api/appKeysApi";
 import { CopyField } from "@/src/vesper/components/copy-field";
@@ -66,10 +67,19 @@ export function ApiKeys() {
           app its own key so you can pause, limit or revoke it on its own.
         </Typography>
         <CopyField value={baseUrl} label="Base URL" />
+        {keys.data && <AuthModeNotice mode={keys.data.auth_mode} />}
         <Admonition variant="info" size="sm" subtle>
-          Once any key exists, every request to this endpoint needs a valid key.
-          Anyone who can open TT-Studio can manage these keys.
+          Keys identify your apps, set per-app limits and let you cut off an
+          app. They don&apos;t protect TT-Studio from people who can open its
+          UI: anyone who can reach TT-Studio can manage these keys.
         </Admonition>
+        {keys.data?.litellm_enabled && (
+          <Typography variant="copy-xs" className="text-vesper-text-tertiary">
+            The LiteLLM gateway on port {keys.data.gateway_port} (used by coding
+            agents) is a separate entry point with its own master key; these
+            keys don&apos;t apply to it.
+          </Typography>
+        )}
       </div>
 
       <Divider />
@@ -78,7 +88,7 @@ export function ApiKeys() {
         <NewKeySecret created={created} onDone={() => setCreated(null)} />
       ) : (
         <CreateKeyForm
-          atLimit={(keys.data?.length ?? 0) >= MAX_KEYS}
+          atLimit={(keys.data?.keys.length ?? 0) >= MAX_KEYS}
           onCreated={setCreated}
         />
       )}
@@ -95,13 +105,12 @@ export function ApiKeys() {
             Couldn't load API keys: {errorText(keys.error)}
           </Admonition>
         )}
-        {keys.data?.length === 0 && (
+        {keys.data?.keys.length === 0 && (
           <Typography variant="copy-xs" className="text-vesper-text-tertiary">
-            No keys yet. Without keys the endpoint accepts requests from anyone
-            who can reach TT-Studio.
+            No keys yet.
           </Typography>
         )}
-        {keys.data?.map((key) => (
+        {keys.data?.keys.map((key) => (
           <KeyRow key={key.id} appKey={key} />
         ))}
       </div>
@@ -111,6 +120,41 @@ export function ApiKeys() {
       <Examples baseUrl={baseUrl} />
     </div>
   );
+}
+
+/** What the endpoint currently accepts, from the backend's auth mode. */
+function AuthModeNotice({ mode }: { mode: AppKeyAuthMode }) {
+  switch (mode) {
+    case "open":
+      return (
+        <Admonition variant="warning" size="sm" subtle>
+          No keys yet, and no internal gateway key is set, so the endpoint
+          accepts requests without a key. Create a key to require one.
+        </Admonition>
+      );
+    case "upstream_only":
+      return (
+        <Admonition variant="secondary" size="sm" subtle>
+          No keys yet. External apps can&apos;t call this endpoint until you
+          create a key for them.
+        </Admonition>
+      );
+    case "keys":
+      return (
+        <Admonition variant="success" size="sm" subtle>
+          Every request to this endpoint needs a valid key.
+        </Admonition>
+      );
+    case "fail_closed":
+      return (
+        <Admonition variant="danger" size="sm">
+          The saved API keys couldn&apos;t be read, so no app key is accepted
+          right now. If the file is corrupt, creating a new key moves it aside
+          and starts a fresh list; if it can&apos;t be opened (for example, a
+          permissions problem), fix that first. The backend logs have details.
+        </Admonition>
+      );
+  }
 }
 
 function Divider() {
@@ -333,7 +377,7 @@ function KeyRow({ appKey }: { appKey: AppKey }) {
         <Detail label="Created" value={formatTimestamp(appKey.created)} />
         <Detail label="Last used" value={formatTimestamp(appKey.last_used)} />
         <Detail
-          label="Requests today"
+          label="Requests today (UTC)"
           value={appKey.requests_today.toLocaleString()}
         />
         <Detail

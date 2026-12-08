@@ -59,14 +59,19 @@ mirror or a private/local registry, set `TT_STUDIO_IMAGE_REGISTRY` in `.env`
 You can use TT-Studio as a comprehensive AI playground by setting `VITE_ENABLE_DEPLOYED=true` in your `.env` file and configuring the endpoints for various model types. This allows you to interact with external models through TT-Studio's unified interface for chat-based Language Models (LLMs), Computer Vision (YOLO), Speech Recognition (Whisper), and Image Generation (Stable Diffusion) without requiring local model deployment.
 
 ### How do I give an app its own API key?
-Open **Settings → API keys**. TT-Studio serves an OpenAI-compatible API at `<TT-Studio URL>/models-api/openai/v1`; create a key per app (Open WebUI, a script, an IDE plugin) and send it as `Authorization: Bearer <key>` or `x-api-key: <key>`. The key is shown once; only a SHA-256 digest is stored (`backend_volume/app_keys.json`). Each key can be paused, given a requests-per-minute limit or an expiry, and revoked.
+Open **Settings → API keys**. TT-Studio serves an OpenAI-compatible API at `<TT-Studio URL>/models-api/openai/v1`; create a key per app (Open WebUI, a script, an IDE plugin) and send it as `Authorization: Bearer <key>` or `x-api-key: <key>`. The key is shown once; only a SHA-256 digest is stored (`backend_volume/app_keys.json`). Each key can be paused, given a requests-per-minute limit or an expiry, and revoked. "Requests today" counts by UTC day.
 
-How requests are authorized:
-- The internal `LITELLM_UPSTREAM_KEY` is always accepted, so the LiteLLM gateway and marketplace apps keep working.
+How requests are authorized (the Settings tab shows which case applies):
+- The internal `LITELLM_UPSTREAM_KEY` is always accepted, so the LiteLLM gateway and marketplace apps keep working. The `.env.default` placeholder value is never accepted.
+- With no app keys, behavior is as before: setup generates `LITELLM_UPSTREAM_KEY`, so in a default install external clients can't call the endpoint until you create a key for them. Only if no upstream key is set is the endpoint open.
 - Once any app key exists, every other request needs a valid app key (`401` if missing, unknown or expired, `403` if paused, `429` with `Retry-After` when over its limit).
-- With no app keys, the endpoint behaves as before: it requires `LITELLM_UPSTREAM_KEY` when that is set and is open when it isn't.
+- If the key file can't be read, app keys are refused until it's fixed (fail closed). A corrupt file is renamed to `app_keys.json.corrupt-<timestamp>` when the next key is created.
 
-Anyone who can open the TT-Studio UI can manage keys, so keep TT-Studio itself on a trusted network.
+The LiteLLM gateway (port `LITELLM_PORT`, used by coding agents) is a separate entry point authenticated by `LITELLM_MASTER_KEY`; app keys don't apply to it.
+
+App keys identify apps, set per-app quotas and let you cut off a well-behaved app. They are not access control against people who can reach TT-Studio: like the rest of the UI, the key management API is unauthenticated, so anyone who can open TT-Studio can create, unpause or remove keys. Keep TT-Studio itself on a trusted network.
+
+In dev mode (`python run.py --dev`) the Vite dev server only accepts its allowed hosts, so the base URL shown in Settings may only work from the machine running TT-Studio.
 
 ### Can I use TT-Studio for commercial purposes?
 

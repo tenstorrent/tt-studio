@@ -2446,7 +2446,18 @@ class AppKeysView(APIView):
     parser_classes = [JSONParser]
 
     def get(self, request, *args, **kwargs):
-        return Response({"keys": app_keys.get_store().list()}, status=status.HTTP_200_OK)
+        store = app_keys.get_store()
+        return Response(
+            {
+                "keys": store.list(),
+                "auth_mode": app_keys.auth_mode(LITELLM_UPSTREAM_KEY, store),
+                # The LiteLLM gateway is a separate entry point (its own master
+                # key); app keys don't govern it. Never return the key itself.
+                "litellm_enabled": bool(LITELLM_MASTER_KEY),
+                "gateway_port": LITELLM_PORT,
+            },
+            status=status.HTTP_200_OK,
+        )
 
     def post(self, request, *args, **kwargs):
         data, error = _app_key_body(request, _APP_KEY_CREATE_FIELDS)

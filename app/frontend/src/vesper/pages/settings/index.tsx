@@ -8,7 +8,7 @@ import {
   TabsRoot,
   TabTrigger,
 } from "@tenstorrent/vesper/tabs";
-import { Bug, Link, Lock, Server } from "@tenstorrent/vesper/icons";
+import { Bug, Lock, Server, Shield } from "@tenstorrent/vesper/icons";
 import { Keys } from "./components/keys";
 import { ApiKeys } from "./components/api-keys";
 import { BugReport } from "./components/bug-report";
@@ -29,7 +29,7 @@ const TAB_ITEMS: {
   {
     label: "API keys",
     value: "api-keys",
-    icon: <Link />,
+    icon: <Shield />,
     content: <ApiKeys />,
   },
   {

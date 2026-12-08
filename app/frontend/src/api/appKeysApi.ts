@@ -21,6 +21,24 @@ export interface AppKey {
   requests_today: number;
 }
 
+/**
+ * How the OpenAI-compatible endpoint authorizes requests right now:
+ * - `open`: no keys and no internal upstream key, so anyone may call it
+ * - `upstream_only`: no app keys; external clients can't call it until one exists
+ * - `keys`: a valid app key is required
+ * - `fail_closed`: the key store can't be read; app keys are required but
+ *   none can be checked until it's fixed or a new key is created
+ */
+export type AppKeyAuthMode = "open" | "upstream_only" | "keys" | "fail_closed";
+
+export interface AppKeysResponse {
+  keys: AppKey[];
+  auth_mode: AppKeyAuthMode;
+  /** Whether the separate LiteLLM gateway (its own master key) is enabled */
+  litellm_enabled: boolean;
+  gateway_port: number;
+}
+
 export interface CreateAppKeyPayload {
   name: string;
   expires_in_days?: number | null;
@@ -41,9 +59,9 @@ export interface UpdateAppKeyPayload {
 
 export const APP_KEYS_QUERY_KEY = ["app-keys"] as const;
 
-export async function listAppKeys(): Promise<AppKey[]> {
-  const { data } = await axios.get<{ keys: AppKey[] }>(APP_KEYS_URL);
-  return data.keys;
+export async function listAppKeys(): Promise<AppKeysResponse> {
+  const { data } = await axios.get<AppKeysResponse>(APP_KEYS_URL);
+  return data;
 }
 
 export async function createAppKey(

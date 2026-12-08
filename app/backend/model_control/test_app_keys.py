@@ -95,6 +95,84 @@ def test_unreadable_store_fails_closed(tmp_path, clock):
     assert authorize("", "", broken) is app_keys.MISSING
 
 
+def test_corrupt_store_is_set_aside_on_first_save(tmp_path, clock):
+    path = tmp_path / "app_keys.json"
+    path.write_text("{not json")
+    broken = AppKeyStore(path, clock=clock)
+    assert broken.fail_closed
+    assert broken.list() == []
+    _, secret = broken.create("fresh")
+    aside = list(tmp_path.glob("app_keys.json.corrupt-*"))
+    assert len(aside) == 1 and aside[0].read_text() == "{not json"
+    assert not broken.fail_closed
+    assert broken.admit(secret)[1] is None
+
+
+def test_read_error_is_retried_and_never_overwritten(store, clock):
+    store.create("a")
+    reloaded = AppKeyStore(store._path, clock=clock)
+    real_read = type(store._path).read_text
+    with patch.object(
+        type(store._path), "read_text", side_effect=PermissionError("denied")
+    ):
+        assert reloaded.fail_closed
+        assert authorize("", "", reloaded) is app_keys.MISSING
+        with pytest.raises(OSError):
+            reloaded.create("b")
+    assert real_read(store._path)  # untouched
+    assert not reloaded.fail_closed  # retried once readable
+    assert len(reloaded.list()) == 1
+
+
+def test_update_and_revoke_restore_on_save_failure(store):
+    summary, secret = store.create("a")
+    with patch.object(store, "_save", side_effect=OSError("disk full")):
+        with pytest.raises(OSError):
+            store.update(summary["id"], {"paused": True})
+        with pytest.raises(OSError):
+            store.revoke(summary["id"])
+        with pytest.raises(OSError):
+            store.create("b")
+    assert [k["name"] for k in store.list()] == ["a"]
+    assert store.list()[0]["paused"] is False
+    assert store.admit(secret)[1] is None
+
+
+def test_malformed_records_are_dropped(tmp_path, clock):
+    good = {
+        "id": "0123456789abcdef",
+        "name": "ok",
+        "digest": "a" * 64,
+        "hint": "tts-abcdefgh",
+        "created": 1,
+        "expires": None,
+        "paused": False,
+        "last_used": None,
+        "rpm_limit": None,
+        "usage": {},
+    }
+    bad = [
+        {**good, "id": "fedcba9876543210", "expires": "soon"},
+        {**good, "id": "fedcba9876543211", "rpm_limit": 0},
+        {**good, "id": "fedcba9876543212", "paused": "no"},
+        {**good, "id": "fedcba9876543213", "usage": {"2026-01-01": "x"}},
+        {**good, "id": "../etc"},
+    ]
+    path = tmp_path / "app_keys.json"
+    path.write_text(json.dumps({"keys": [good, *bad]}))
+    loaded = AppKeyStore(path, clock=clock)
+    assert [k["id"] for k in loaded.list()] == [good["id"]]
+    assert not loaded.fail_closed
+
+
+def test_flush_writes_pending_usage(store, clock):
+    _, secret = store.create("a")
+    store.admit(secret)  # within the save interval: not yet on disk
+    assert not _on_disk(store)["keys"][0]["usage"]
+    store.flush()
+    assert _on_disk(store)["keys"][0]["usage"]
+
+
 # ── admission ───────────────────────────────────────────────────────────────
 
 
@@ -218,6 +296,25 @@ def test_revoking_last_key_reopens_unconfigured_endpoint(store):
     assert authorize(secret, "", store) is None  # back to "nothing configured"
 
 
+def test_placeholder_upstream_key_is_ignored(store):
+    assert authorize("change-me-internal", "change-me-internal", store) is None
+    store.create("a")
+    assert authorize("change-me-internal", "change-me-internal", store) is (
+        app_keys.UNKNOWN
+    )
+
+
+def test_auth_mode(store, tmp_path, clock):
+    assert app_keys.auth_mode("", store) == "open"
+    assert app_keys.auth_mode("change-me-internal", store) == "open"
+    assert app_keys.auth_mode(FAKE_UPSTREAM, store) == "upstream_only"
+    store.create("a")
+    assert app_keys.auth_mode("", store) == "keys"
+    path = tmp_path / "broken.json"
+    path.write_text("[]")
+    assert app_keys.auth_mode("", AppKeyStore(path, clock=clock)) == "fail_closed"
+
+
 def test_presented_key_headers():
     assert app_keys.presented_key({"Authorization": "Bearer abc "}) == "abc"
     assert app_keys.presented_key({"x-api-key": "xyz"}) == "xyz"
@@ -312,6 +409,7 @@ class TestManagementAPI:
         listed = AppKeysView.as_view()(factory.get("/models/app-keys/"))
         assert listed.status_code == 200
         assert secret not in json.dumps(listed.data)
+        assert listed.data["auth_mode"] == "keys"
         assert listed.data["keys"][0]["name"] == "Open WebUI"
 
     @pytest.mark.parametrize(
