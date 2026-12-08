@@ -214,6 +214,49 @@ def test_redirect_to_non_http_is_refused(fake_net):
         research_web.read_page("http://public.example/")
 
 
+def test_redirect_chain_shares_one_deadline(fake_net, monkeypatch):
+    # each hop takes 12s of the 30s budget: the third hop must not start
+    now = [0.0]
+
+    def clock():
+        now[0] += 12
+        return now[0]
+
+    monkeypatch.setattr(research_web.time, "monotonic", clock)
+    for i in range(5):
+        fake_net.answers[("public.example", f"/{i}")] = _FakeResp(
+            302, {"Location": f"/{i + 1}"}
+        )
+    with pytest.raises(research_web.FetchError, match="took too long"):
+        research_web.read_page("http://public.example/0")
+    assert len(fake_net.opened) == 2
+
+
+def test_hop_timeouts_are_capped_by_the_time_left(fake_net, monkeypatch):
+    now = [0.0]
+
+    def clock():
+        now[0] += 13  # hops start with 17s, then 4s, then none left
+        return now[0]
+
+    monkeypatch.setattr(research_web.time, "monotonic", clock)
+    seen = []
+    real_init = fake_net.__init__
+
+    def recording_init(self, host, port, **kwargs):
+        seen.append(kwargs["timeout"])
+        real_init(self, host, port, **kwargs)
+
+    monkeypatch.setattr(fake_net, "__init__", recording_init)
+    fake_net.answers[("public.example", "/")] = _FakeResp(302, {"Location": "/next"})
+    fake_net.answers[("public.example", "/next")] = _FakeResp(302, {"Location": "/"})
+    with pytest.raises(research_web.FetchError, match="took too long"):
+        research_web.read_page("http://public.example/")
+    assert len(seen) == 2
+    assert (seen[0].connect_timeout, seen[0].read_timeout) == (5, 15)
+    assert (seen[1].connect_timeout, seen[1].read_timeout) == (4, 4)
+
+
 def test_pages_without_a_content_type_are_refused(fake_net):
     fake_net.answers[("public.example", "/")] = _FakeResp(200, {}, b"<p>hi</p>")
     with pytest.raises(research_web.FetchError, match="no content type"):

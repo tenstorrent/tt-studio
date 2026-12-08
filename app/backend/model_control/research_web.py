@@ -120,10 +120,15 @@ def check_url(url: str) -> Tuple[str, str, int, str]:
     return scheme, host, port, path
 
 
-def _open(scheme: str, host: str, port: int, path: str):
-    """One request to a vetted address of ``host``: (pool, response); the caller closes both."""
+def _open(scheme: str, host: str, port: int, path: str, budget: float = PAGE_DEADLINE_S):
+    """One request to a vetted address of ``host``: (pool, response); the caller closes both.
+
+    No single connect or read waits longer than ``budget`` seconds.
+    """
     addrs = resolve_public(host, port)
-    timeout = urllib3.Timeout(connect=CONNECT_TIMEOUT_S, read=READ_TIMEOUT_S)
+    timeout = urllib3.Timeout(
+        connect=min(CONNECT_TIMEOUT_S, budget), read=min(READ_TIMEOUT_S, budget)
+    )
     if scheme == "https":
         pool = urllib3.HTTPSConnectionPool(
             addrs[0],
@@ -165,11 +170,18 @@ def _open(scheme: str, host: str, port: int, path: str):
 
 
 def fetch(url: str, max_bytes: int = MAX_PAGE_BYTES) -> Tuple[str, str, bytes]:
-    """GET ``url`` safely: returns (final_url, content_type, body)."""
+    """GET ``url`` safely: returns (final_url, content_type, body).
+
+    ``PAGE_DEADLINE_S`` covers the whole fetch, redirects included: every hop
+    starts only with time left, and its timeouts are capped at what remains.
+    """
     deadline = time.monotonic() + PAGE_DEADLINE_S
     for _ in range(MAX_REDIRECTS + 1):
         scheme, host, port, path = check_url(url)
-        pool, resp = _open(scheme, host, port, path)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise FetchError("the page took too long")
+        pool, resp = _open(scheme, host, port, path, remaining)
         try:
             if resp.status in (301, 302, 303, 307, 308):
                 location = resp.headers.get("Location")
