@@ -20,7 +20,7 @@ C_CYAN = '\033[0;36m'
 C_WHITE = '\033[0;37m'
 C_BOLD = '\033[1m'
 C_ORANGE = '\033[38;5;208m'
-C_TT_PURPLE = '\033[38;5;99m'
+C_TT_ACCENT = '\033[38;5;74m'  # Tenstorrent teal (nearest 256-colour)
 
 # --- Environment / platform ---
 # The checkout's working directory, or ~/.tt-studio for a pip install

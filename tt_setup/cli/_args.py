@@ -32,7 +32,7 @@ def _build_args(**overrides):
         wait_for_services=False, browser_timeout=60,
         add_headers=False, check_headers=False, auto_deploy=None,
         device_id=None, headless=False, browser=False, fix_docker=False, configure_env=False,
-        status=False, logs=False, info=False, report_bug=False,
+        status=False, logs=False, info=False, logo=None, no_intro=False, report_bug=False,
         install_shortcut=False, accept_terms=False, switch=None,
         uninstall=False, purge_model=None, stop_model=None, keep_hf_cache=False,
         all_installs=False,
@@ -166,6 +166,17 @@ def _validate_model_name(model):
     raise typer.Exit(1)
 
 
+def _validate_logo_theme(value: Optional[str]) -> Optional[str]:
+    """Typer callback for `--logo`: the theme must be one the renderer knows."""
+    if value is None:
+        return None
+    from tt_setup.logo import THEMES
+    theme = value.strip().lower()
+    if theme not in THEMES:
+        raise typer.BadParameter(f"'{value}' isn't a logo theme. Pick one of: {', '.join(THEMES)}.")
+    return theme
+
+
 def _validate_device_id(value: Optional[str]) -> Optional[str]:
     """Typer callback for `--device-id`. Accepts a single chip slot ("0") or a
     comma-separated list ("0,1") for multi-chip models. Validates format only
@@ -246,6 +257,8 @@ def _entry(
     merge_rc_branch: bool = typer.Option(False, "--merge-rc-branch", help="Merge the approved RC PR into main, push the vX.Y.Z tag (publishes GHCR images), and create the GitHub release.", rich_help_panel="Release (maintainers)"),
     # ── Troubleshooting & Info ───────────────────────────────────────────────
     help_env: bool = typer.Option(False, "--help-env", help="Show detailed environment-variables help.", rich_help_panel="Troubleshooting & Info"),
+    logo: Optional[str] = typer.Option(None, "--logo", metavar="[teal|mint|purple]", help="Spin the Tenstorrent logo in 3D ASCII until Ctrl-C (bare flag: teal).", rich_help_panel="Troubleshooting & Info", callback=_validate_logo_theme),
+    no_intro: bool = typer.Option(False, "--no-intro", help="Skip the spinning-logo welcome at startup (or set TT_STUDIO_NO_INTRO=1).", rich_help_panel="Troubleshooting & Info"),
     report_bug: bool = typer.Option(False, "--report-bug", help="Collect a diagnostics bundle and draft a support email (support@tenstorrent.com).", rich_help_panel="Troubleshooting & Info"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show full per-phase output instead of the calm summary.", rich_help_panel="Troubleshooting & Info"),
     no_clear: bool = typer.Option(False, "--no-clear", help="Keep the terminal's contents and show full startup detail (don't clear the screen).", rich_help_panel="Troubleshooting & Info"),
@@ -286,7 +299,7 @@ def _entry(
         wait_for_services=wait_for_services, browser_timeout=browser_timeout,
         add_headers=add_headers, check_headers=check_headers, auto_deploy=auto_deploy,
         device_id=device_id, headless=headless, browser=browser, fix_docker=fix_docker,
-        configure_env=configure_env, status=status, logs=logs, info=info,
+        configure_env=configure_env, status=status, logs=logs, info=info, logo=logo, no_intro=no_intro,
         report_bug=report_bug, install_shortcut=install_shortcut,
         accept_terms=accept_terms, switch=switch, uninstall=uninstall,
         purge_model=list(purge_model or []), stop_model=list(stop_model or []),
@@ -333,6 +346,7 @@ _BARE_FLAG_SENTINELS = {
     "--purge-model": _PURGE_MODEL_PICKER,
     "--stop-model": _PURGE_MODEL_PICKER,
     "--make-rc-branch": _RC_BUMP_PICKER,
+    "--logo": "teal",
 }
 
 
