@@ -23,4 +23,7 @@ urlpatterns = [
     # Unified device state & reset (new)
     path("device-state/", views.DeviceStateView.as_view(), name="device-state"),
     path("device-reset/", views.DeviceResetView.as_view(), name="device-reset"),
+
+    # What's new: Tenstorrent ecosystem news (tt-awesome feed)
+    path("news/", views.NewsFeedView.as_view(), name="news-feed"),
 ]

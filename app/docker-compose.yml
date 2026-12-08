@@ -107,6 +107,10 @@ services:
       - TAVILY_API_KEY
       - TT_INFERENCE_ARTIFACT_BRANCH
       - TT_INFERENCE_ARTIFACT_VERSION
+      # What's new page: the news feed (empty turns it off), and the running
+      # release tag so newer TT-Studio releases can be flagged
+      - TT_NEWS_FEED_URL
+      - VITE_APP_VERSION
       - CLOUD_CHAT_UI_URL
       - CLOUD_CHAT_UI_AUTH_TOKEN
       - CLOUD_YOLOV4_API_URL
