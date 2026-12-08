@@ -232,7 +232,6 @@ def tavily_search(query: str, max_results: int, api_key: str) -> List[dict]:
     resp = requests.post(
         TAVILY_SEARCH_URL,
         json={
-            "api_key": api_key,
             "query": query,
             "max_results": max_results,
             "search_depth": "basic",
