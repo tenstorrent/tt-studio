@@ -18,7 +18,7 @@ from unittest.mock import patch
 from django.test import TestCase
 from django.utils import timezone
 
-from docker_control import deployment_store
+from docker_control import deployment_store, notifications
 from docker_control.chip_allocator import ChipSlotAllocator, MultiChipConflictError
 from docker_control.deployment_sync import _heartbeat_starting_record
 from docker_control.models import ModelDeployment
@@ -27,7 +27,7 @@ MODEL = "Qwen3.8-27B"  # 4-chip model: occupies every slot on a P300x2
 
 
 class IsolatedStoreTestCase(TestCase):
-    """Point the deployment store at a scratch file for the duration of a test.
+    """Point the deployment store (and the notifications feed) at scratch files.
 
     ModelDeployment is backed by a JSON file in the persistent volume, not the ORM,
     so Django's per-test transaction rollback does not cover it. Without this,
@@ -43,6 +43,12 @@ class IsolatedStoreTestCase(TestCase):
         )
         store_patch.start()
         self.addCleanup(store_patch.stop)
+        # Hooks on the deploy paths emit notifications; keep those off the real volume too.
+        events_patch = patch.object(
+            notifications, "event_log", notifications.EventLog(Path(self._tmp.name) / "notifications.json")
+        )
+        events_patch.start()
+        self.addCleanup(events_patch.stop)
 
 
 class StartingRecordHeartbeatTests(IsolatedStoreTestCase):
