@@ -53,6 +53,7 @@ HAND_OWNED_KEYS = (
     "inference_artifact_ref",
     "hand_owned",
     "excluded_boards",
+    "requires_iommu_passthrough",
 )
 
 # Marker for a hand-added entry (e.g. the forge TRAINING rows, absent from prod

@@ -109,6 +109,12 @@ class ModelImpl:
     # maps onto them, e.g. a P150-only model on one chip of a multi-chip board
     # that has not been validated there.
     excluded_boards: Tuple[str, ...] = ()
+    # True when the model's warm-up hangs on a host whose IOMMU translates DMA
+    # for the Tenstorrent devices. UMD then pins ordinary memory through the
+    # KMD's PIN_PAGES ioctl instead of mapping 1G hugepages, and PaddleOCR-VL
+    # spins in that ioctl. Such a model deploys only with the IOMMU off or in
+    # passthrough (iommu=pt); see docker_control.host_checks.
+    requires_iommu_passthrough: bool = False
     # Hand-derived tt-inference-server ModelSpec JSON to pass as
     # --runtime-model-spec-json when deploying on the given device, for a
     # (model, device) pair the source artifact never declares -- e.g. a model
@@ -414,6 +420,7 @@ def load_model_implementations_from_json(json_path: Path) -> list:
             requires_dev_catalog=entry.get("requires_dev_catalog", False),
             inference_artifact_ref=entry.get("inference_artifact_ref"),
             excluded_boards=tuple(entry.get("excluded_boards") or ()),
+            requires_iommu_passthrough=bool(entry.get("requires_iommu_passthrough", False)),
             runtime_model_spec_overrides=entry.get("runtime_model_spec_overrides"),
             status=entry.get("status"),
             tool_call_parser=entry.get("tool_call_parser"),

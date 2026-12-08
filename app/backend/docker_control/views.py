@@ -63,6 +63,7 @@ from docker_control.chip_allocator import (
     INFRA_CONTAINER_PREFIXES,
     _detect_device_ids_from_mounts,
 )
+from .host_checks import iommu_passthrough_refusal
 from .image_pull import start_prepull_and_deploy, get_pull_job, clamp_progress_pct, request_pull_cancel
 from types import SimpleNamespace
 from uuid import uuid4
@@ -820,6 +821,13 @@ class DeployView(APIView):
                     {"status": "error", "message": f"{impl.model_name} is not supported on {board_type} boards."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            if impl.requires_iommu_passthrough:
+                refusal = iommu_passthrough_refusal(impl.model_name)
+                if refusal:
+                    return Response(
+                        {"status": "error", "error_type": "iommu_translated", "message": refusal},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
             # Media models (e.g. FLUX) can be inferred as single-chip yet deploy across
             # a whole multi-chip board because they have no single-chip spec for the
             # board's constituent chip. The inference server then claims the full mesh,
