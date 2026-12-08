@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
+import time
+
 from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -9,6 +11,8 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
 from shared_config.logger_config import get_logger
 from .services import SystemResourceService
+from .history import parse_range
+from .history_recorder import get_history
 from .models import HardwareSnapshot, DeviceTelemetry, HardwareAlert
 from django.utils import timezone
 
@@ -306,3 +310,80 @@ class DeviceResetView(APIView):
                 "message": str(e),
                 "attempts_used": 0,
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+class HardwareHistoryView(APIView):
+    """
+    GET /board-api/history/?range=1h|24h
+
+    Recorded chip history: ``{range, now, step_s, points: [{t, chips: [{temp_c,
+    power_w, aiclk_mhz}], box_power_w}]}``. ``power_w`` is ASIC power and
+    ``box_power_w`` the sum over chips (not wall or board power). Times are unix
+    seconds. Empty points when nothing has been recorded (no hardware, or the
+    recorder hasn't sampled yet).
+    """
+
+    def get(self, request, *args, **kwargs):
+        try:
+            range_key = parse_range(request.query_params.get("range"))
+        except ValueError as e:
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        now = time.time()
+        try:
+            body = get_history().range(range_key, now)
+        except Exception as e:
+            logger.error(f"Error reading hardware history: {e}")
+            return Response({"error": "Could not read hardware history"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        return Response({"range": range_key, "now": int(now), **body}, status=status.HTTP_200_OK)
+
+
+class EnergyView(APIView):
+    """
+    GET /board-api/energy/
+
+    Chip energy in Wh: ``{all_time_wh, hour_s, hours: [{t, wh}], days: [{date,
+    wh}]}``. ``hours`` are UTC hour starts (unix seconds) for the last ~32 days,
+    so the browser can total "today" and "this month" in its own timezone;
+    ``days`` are UTC dates, oldest first.
+    """
+
+    def get(self, request, *args, **kwargs):
+        try:
+            return Response(get_history().energy(time.time()), status=status.HTTP_200_OK)
+        except Exception as e:
+            logger.error(f"Error reading energy totals: {e}")
+            return Response({"error": "Could not read energy totals"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+class NewsFeedView(APIView):
+    """
+    GET /board-api/news/
+
+    What's new in the Tenstorrent ecosystem (tt-awesome's feed), as plain text:
+    ``{items, updated, stale, source, current_version, refreshing}``. Answers
+    from memory or the disk copy without waiting on the network; a stale copy
+    is refreshed in the background (``refreshing: true`` until it lands), and
+    ``?refresh=1`` asks for a refresh now (rate-limited). A feed that can't be
+    reached falls back to the last good copy (``stale: true``); with no copy at
+    all the items are empty and ``error`` says why. Never a 500: the page is
+    informational.
+    """
+
+    def get(self, request, *args, **kwargs):
+        from .news import get_news
+
+        try:
+            force = request.query_params.get("refresh") in ("1", "true")
+            return Response(get_news(force=force), status=status.HTTP_200_OK)
+        except Exception as e:
+            logger.error(f"Error building the news feed: {e}")
+            return Response(
+                {
+                    "items": [],
+                    "updated": None,
+                    "stale": False,
+                    "source": None,
+                    "refreshing": False,
+                    "error": "The news feed is unavailable right now.",
+                },
+                status=status.HTTP_200_OK,
+            )

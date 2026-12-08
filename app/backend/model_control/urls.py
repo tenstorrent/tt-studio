@@ -42,6 +42,9 @@ urlpatterns = [
     path("openai/v1/audio/speech", views.OpenAIAudioSpeechView.as_view()),
     path("openai/v1/audio/transcriptions", views.OpenAIAudioTranscriptionsView.as_view()),
     path("coding-agents/", views.CodingAgentsView.as_view()),
+    # Per-app API keys for the OpenAI-compatible endpoint above
+    path("app-keys/", views.AppKeysView.as_view()),
+    path("app-keys/<str:key_id>/", views.AppKeyDetailView.as_view()),
     # App marketplace — companion apps wired to the same gateway
     path("marketplace/apps/", views.MarketplaceAppsView.as_view()),
     path("marketplace/apps/<str:app_id>/launch/", views.MarketplaceLaunchView.as_view()),
