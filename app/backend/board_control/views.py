@@ -284,12 +284,15 @@ class DeviceResetView(APIView):
 
     def post(self, request, *args, **kwargs):
         from docker_control.docker_utils import perform_reset
+        from docker_control.notifications import notify_reset
+
         try:
             logger.info("Device reset requested via /board-api/device-reset/")
             result = perform_reset()
             http_status_code = result.pop("http_status", 200)
 
             success = result.get("status") == "success"
+            notify_reset(success)
             return Response({
                 "success": success,
                 "message": result.get("message", ""),
@@ -297,6 +300,7 @@ class DeviceResetView(APIView):
             }, status=http_status_code)
         except Exception as e:
             logger.error(f"Error in device reset: {e}")
+            notify_reset(False)
             return Response({
                 "success": False,
                 "message": str(e),

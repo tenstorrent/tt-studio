@@ -47,6 +47,12 @@ def _record_unexpected_death(deployment, status: str, exit_code: Optional[int] =
     container itself is removed.
     """
     from docker_control.deployment_sync import _classify_failure
+    from docker_control.notifications import notify_unexpected_stop
+
+    # The user may have pressed Stop since this poll read the record: re-read it
+    # so that stop isn't announced as a crash.
+    latest = ModelDeployment.objects.filter(id=deployment.id).first()
+    stopped_by_user = bool(latest and latest.stopped_by_user)
 
     deployment.status = status
     deployment.stopped_at = timezone.now()
@@ -59,9 +65,8 @@ def _record_unexpected_death(deployment, status: str, exit_code: Optional[int] =
         deployment.failure_message = message
     deployment.save()
 
-    from docker_control.notifications import notify_unexpected_stop
-
-    notify_unexpected_stop(deployment)
+    if not stopped_by_user:
+        notify_unexpected_stop(deployment)
 
 
 # Docker states that mean the container is finished. Only these clear it away: any

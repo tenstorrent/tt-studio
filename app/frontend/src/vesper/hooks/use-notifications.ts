@@ -8,6 +8,7 @@ import {
   loadReadState,
   mergeFeed,
   parseFeed,
+  reconcileReadState,
   saveReadState,
   unreadCount,
   visibleEvents,
@@ -32,6 +33,8 @@ export interface Notifications {
   readUpTo: number;
   /** Newest seq the server has issued */
   latest: number;
+  /** Which server feed the events belong to */
+  feedId: string | null;
   loaded: boolean;
   error: boolean;
   markAllRead: () => void;
@@ -50,35 +53,39 @@ export function useNotifications(): Notifications {
     queryFn: async () => {
       const prev = queryClient.getQueryData<NotificationFeed>(QUERY_KEY);
       const next = await fetchSince(prev?.latest ?? 0);
-      // The server's counter went backwards: its feed was lost, start over.
-      if (prev && next.latest < prev.latest) return fetchSince(0);
+      // A recreated feed (new id, or its counter went backwards): start over.
+      if (prev && (next.feedId !== prev.feedId || next.latest < prev.latest))
+        return fetchSince(0);
       return mergeFeed(prev, next);
     },
     refetchInterval: POLL_MS,
   });
 
-  const [readState, setReadState] = useState<ReadState>(loadReadState);
+  const [stored, setStored] = useState<ReadState>(loadReadState);
   const update = useCallback((next: ReadState) => {
-    setReadState(next);
+    setStored(next);
     saveReadState(next);
   }, []);
 
   // Other tabs marking things read.
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
-      if (e.key === READ_STATE_STORAGE_KEY) setReadState(loadReadState());
+      if (e.key === READ_STATE_STORAGE_KEY) setStored(loadReadState());
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
   }, []);
 
   const latest = query.data?.latest ?? 0;
-  // A marker ahead of the server belongs to a feed that no longer exists.
+  const feedId = query.data?.feedId ?? null;
+  // The first feed this browser sees, or one recreated on the server, resets the
+  // markers. Applied while rendering (so the badge never flashes a stale count)
+  // and saved right after.
+  const reconciled = query.data ? reconcileReadState(stored, query.data) : null;
+  const readState = reconciled ?? stored;
   useEffect(() => {
-    if (query.data && readState.readUpTo > query.data.latest) {
-      update({ readUpTo: 0, dismissed: [] });
-    }
-  }, [query.data, readState.readUpTo, update]);
+    if (reconciled) update(reconciled);
+  }, [reconciled, update]);
 
   // Re-evaluated every poll, which also ages items out of the 24h window.
   const now = Math.floor((query.dataUpdatedAt || Date.now()) / 1000);
@@ -104,6 +111,7 @@ export function useNotifications(): Notifications {
     unread: unreadCount(events, readState.readUpTo),
     readUpTo: readState.readUpTo,
     latest,
+    feedId,
     loaded: query.data !== undefined,
     error: query.isError,
     markAllRead,

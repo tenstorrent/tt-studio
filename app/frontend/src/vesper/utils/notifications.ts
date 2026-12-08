@@ -18,12 +18,16 @@ export interface NotificationEvent {
 export interface NotificationFeed {
   events: NotificationEvent[];
   latest: number;
+  /** Changes when the server's feed is recreated (seq numbering restarts) */
+  feedId: string;
 }
 
-/** What this browser has read and set aside. */
+/** What this browser has read and set aside, in which feed. */
 export interface ReadState {
   readUpTo: number;
   dismissed: number[];
+  /** The feed the markers belong to; null until this browser first sees one */
+  feedId: string | null;
 }
 
 /** The server keeps this many; so does the client. */
@@ -46,7 +50,11 @@ const isInt = (v: unknown): v is number =>
 
 /** Keep only well-formed events (the response is still data from the network). */
 export function parseFeed(raw: unknown): NotificationFeed {
-  const data = (raw ?? {}) as { events?: unknown; latest?: unknown };
+  const data = (raw ?? {}) as {
+    events?: unknown;
+    latest?: unknown;
+    feed_id?: unknown;
+  };
   const events = Array.isArray(data.events)
     ? data.events.flatMap((e): NotificationEvent[] => {
         const ev = (e ?? {}) as Record<string, unknown>;
@@ -64,7 +72,11 @@ export function parseFeed(raw: unknown): NotificationFeed {
         ];
       })
     : [];
-  return { events, latest: isInt(data.latest) ? data.latest : 0 };
+  return {
+    events,
+    latest: isInt(data.latest) ? data.latest : 0,
+    feedId: typeof data.feed_id === "string" ? data.feed_id : "",
+  };
 }
 
 /** An in-app path, or null: never another origin. */
@@ -72,18 +84,26 @@ export function safeLink(link: unknown): string | null {
   return typeof link === "string" && /^\/(?!\/)/.test(link) ? link : null;
 }
 
-/** Previously polled events plus the new ones, by seq, newest kept. */
+/**
+ * Previously polled events plus the new ones, by seq, newest kept. A different
+ * feed (recreated on the server) replaces what was there.
+ */
 export function mergeFeed(
   prev: NotificationFeed | undefined,
   next: NotificationFeed
 ): NotificationFeed {
+  if (prev && prev.feedId !== next.feedId) prev = undefined;
   const bySeq = new Map<number, NotificationEvent>();
   for (const e of prev?.events ?? []) bySeq.set(e.seq, e);
   for (const e of next.events) bySeq.set(e.seq, e);
   const events = [...bySeq.values()]
     .sort((a, b) => a.seq - b.seq)
     .slice(-FEED_CAP);
-  return { events, latest: Math.max(prev?.latest ?? 0, next.latest) };
+  return {
+    events,
+    latest: Math.max(prev?.latest ?? 0, next.latest),
+    feedId: next.feedId,
+  };
 }
 
 /** What the dropdown lists: the last day, not dismissed, newest first. */
@@ -117,6 +137,22 @@ export function bellLabel(count: number): string {
   return `Notifications: ${count} unread`;
 }
 
+/**
+ * The read markers to use with this feed: a browser seeing its first feed starts
+ * with everything read (no "9+" on first visit); a recreated feed, or a marker
+ * ahead of the feed, starts over with nothing read. Returns null when unchanged.
+ */
+export function reconcileReadState(
+  state: ReadState,
+  feed: NotificationFeed
+): ReadState | null {
+  if (state.feedId === null)
+    return { readUpTo: feed.latest, dismissed: [], feedId: feed.feedId };
+  if (state.feedId !== feed.feedId || state.readUpTo > feed.latest)
+    return { readUpTo: 0, dismissed: [], feedId: feed.feedId };
+  return null;
+}
+
 /** "just now", "5m ago", "3h ago", "2d ago". */
 export function relativeTime(atSeconds: number, nowSeconds: number): string {
   const s = Math.max(0, nowSeconds - atSeconds);
@@ -136,9 +172,10 @@ export function loadReadState(): ReadState {
       dismissed: Array.isArray(raw?.dismissed)
         ? raw.dismissed.filter(isInt).slice(-FEED_CAP)
         : [],
+      feedId: typeof raw?.feedId === "string" ? raw.feedId : null,
     };
   } catch {
-    return { readUpTo: 0, dismissed: [] };
+    return { readUpTo: 0, dismissed: [], feedId: null };
   }
 }
 
@@ -149,6 +186,7 @@ export function saveReadState(state: ReadState): void {
       JSON.stringify({
         readUpTo: state.readUpTo,
         dismissed: state.dismissed.slice(-FEED_CAP),
+        feedId: state.feedId,
       })
     );
   } catch {

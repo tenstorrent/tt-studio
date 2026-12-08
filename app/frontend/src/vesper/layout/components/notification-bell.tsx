@@ -8,6 +8,7 @@ import { IconButton } from "@tenstorrent/vesper/icon-button";
 import { Close } from "@tenstorrent/vesper/icons";
 import { TextButton } from "@tenstorrent/vesper/text-button";
 import { addToast } from "@tenstorrent/vesper/toast";
+import { Tooltip } from "@tenstorrent/vesper/tooltip";
 import { Typography } from "@tenstorrent/vesper/typography";
 import { cn } from "@/src/lib/utils";
 import { useNotifications } from "@/src/vesper/hooks/use-notifications";
@@ -53,6 +54,7 @@ export function NotificationBell() {
     unread,
     readUpTo,
     latest,
+    feedId,
     loaded,
     error,
     markAllRead,
@@ -60,14 +62,17 @@ export function NotificationBell() {
   } = useNotifications();
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
-  const bell = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const location = useLocation();
 
-  const close = (focusBell: boolean) => {
+  // The bell button (found in the wrapper, so the tooltip's trigger handling
+  // can't swallow a ref).
+  const focusBell = () =>
+    wrap.current?.querySelector<HTMLButtonElement>("button")?.focus();
+  const close = (refocus: boolean) => {
     setOpen(false);
-    if (focusBell) bell.current?.focus();
+    if (refocus) focusBell();
   };
 
   // Escape and clicks outside close it; going somewhere else does too.
@@ -77,7 +82,7 @@ export function NotificationBell() {
       if (e.key === "Escape") {
         e.preventDefault();
         setOpen(false);
-        bell.current?.focus();
+        focusBell();
       }
     };
     const onPointer = (e: MouseEvent) => {
@@ -96,14 +101,18 @@ export function NotificationBell() {
   }, [open]);
 
   // Toast new high-severity events once. What was already there when the
-  // page loaded is not news.
+  // page loaded (or when the server's feed was recreated) is not news.
   const toastedUpTo = useRef<number | null>(null);
+  const toastedFeed = useRef<string | null>(null);
   useEffect(() => {
     if (!loaded) return;
-    if (toastedUpTo.current === null) {
+    if (toastedUpTo.current === null || toastedFeed.current !== feedId) {
       toastedUpTo.current = latest;
+      toastedFeed.current = feedId;
       return;
     }
+    // Counter went backwards: don't stay ahead of it.
+    if (latest < toastedUpTo.current) toastedUpTo.current = latest;
     const since = toastedUpTo.current;
     toastedUpTo.current = Math.max(since, latest);
     events
@@ -126,7 +135,7 @@ export function NotificationBell() {
             : undefined,
         });
       });
-  }, [loaded, latest, events, readUpTo, navigate]);
+  }, [loaded, latest, feedId, events, readUpTo, navigate]);
 
   const openEvent = (e: NotificationEvent) => {
     close(false);
@@ -137,18 +146,19 @@ export function NotificationBell() {
   const text = badgeText(unread);
   return (
     <div className="relative inline-flex" ref={wrap}>
-      <IconButton
-        ref={bell}
-        type="button"
-        size="sm"
-        variant="subtle"
-        icon={<Bell />}
-        aria-label={bellLabel(unread)}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-controls={open ? "notifications-panel" : undefined}
-        onClick={() => (open ? close(true) : setOpen(true))}
-      />
+      <Tooltip content={bellLabel(unread)} side="bottom">
+        <IconButton
+          type="button"
+          size="sm"
+          variant="subtle"
+          icon={<Bell />}
+          aria-label={bellLabel(unread)}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-controls={open ? "notifications-panel" : undefined}
+          onClick={() => (open ? close(true) : setOpen(true))}
+        />
+      </Tooltip>
       {text && (
         <Badge
           as="span"
@@ -167,7 +177,7 @@ export function NotificationBell() {
           role="dialog"
           aria-label="Notifications"
           tabIndex={-1}
-          className="absolute right-0 top-full mt-2 z-50 w-96 max-h-[70vh] flex flex-col rounded-vesper-2 border border-vesper-border-secondary bg-vesper-background-primary shadow-vesper-300 outline-none"
+          className="absolute right-0 top-full mt-2 z-50 w-[min(24rem,calc(100vw-2rem))] max-h-[70vh] flex flex-col rounded-vesper-2 border border-vesper-border-secondary bg-vesper-background-primary shadow-vesper-300 outline-none"
         >
           <div className="flex items-center justify-between px-vesper-4 py-vesper-3 border-b border-vesper-border-tertiary">
             <Typography variant="label-md" className="text-vesper-text-primary">

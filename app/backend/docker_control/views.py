@@ -2762,8 +2762,9 @@ _SINCE_RE = re.compile(r"[0-9]{1,18}")
 class NotificationEventsView(APIView):
     """``GET /docker-api/events/?since=N``: notifications newer than ``N``.
 
-    Returns ``{"events": [...], "latest": <newest seq>}``, oldest first. ``since``
-    defaults to 0 (everything still in the ring).
+    Returns ``{"events": [...], "latest": <newest seq>, "feed_id": <id>}``, events
+    oldest first. ``since`` defaults to 0 (everything still in the ring). A new
+    ``feed_id`` means the feed was recreated and seq numbering restarted.
     """
 
     def get(self, request):
@@ -2775,7 +2776,9 @@ class NotificationEventsView(APIView):
             )
         since = int(raw)
         log = notifications.event_log
-        return Response({"events": log.since(since), "latest": log.latest()})
+        return Response(
+            {"events": log.since(since), "latest": log.latest(), "feed_id": log.feed_id()}
+        )
 
 
 class DeploymentHistoryView(APIView):
@@ -3867,13 +3870,17 @@ async def _astream_stop_remove_container(container_id, truncated):
 _CHIP_RESET_LOCK = asyncio.Lock()
 
 
-async def _astream_tt_smi_reset(device_ids, *, force_refresh):
+async def _astream_tt_smi_reset(device_ids, *, force_refresh, announce_success=False):
     """Run `tt-smi -r [ids]` (whole board when empty), streaming its output.
 
     A single batched invocation resets all of the given chips at once, which is
     safer than resetting each chip in a loop. Yields ("log", line) per output
     line, then ("ok", succeeded) once. Marks the resetting cache state before and
     clears it after; refreshes the tt-smi cache on success only when force_refresh.
+
+    A failed reset is always added to the notifications feed. Success is only when
+    ``announce_success`` is set: a reset the user asked for, not the one that follows
+    every model stop.
     """
     ansi_re = re.compile(r'\x1b\[[0-9;]*m|\|[0-9;]*m')
     id_args = [str(d) for d in device_ids]
@@ -3923,8 +3930,8 @@ async def _astream_tt_smi_reset(device_ids, *, force_refresh):
         yield ("log", f"Reset of {label} attempt {attempt} failed (exit code {returncode})")
 
     await asyncio.to_thread(SystemResourceService.clear_device_state_cache)
-    if not reset_ok:
-        await asyncio.to_thread(notify_reset, False, device_ids)
+    if not reset_ok or announce_success:
+        await asyncio.to_thread(notify_reset, reset_ok, device_ids)
     if reset_ok and force_refresh:
         try:
             await asyncio.to_thread(SystemResourceService.force_refresh_tt_smi_cache)
@@ -3935,10 +3942,14 @@ async def _astream_tt_smi_reset(device_ids, *, force_refresh):
     yield ("ok", reset_ok)
 
 
-async def _astream_reset_phase(device_ids, *, force_refresh, success_msg, partial_msg):
+async def _astream_reset_phase(
+    device_ids, *, force_refresh, success_msg, partial_msg, announce_success=False
+):
     """Stream a reset as SSE `resetting` logs followed by a `complete` event."""
     reset_ok = False
-    async for kind, payload in _astream_tt_smi_reset(device_ids, force_refresh=force_refresh):
+    async for kind, payload in _astream_tt_smi_reset(
+        device_ids, force_refresh=force_refresh, announce_success=announce_success
+    ):
         if kind == "log":
             yield _sse_event({"type": "log", "step": "resetting", "message": payload})
         else:
@@ -4044,6 +4055,7 @@ class ResetStreamView(View):
 
         async def generate():
             yield "retry: 1000\n\n"
+            finished = False  # the reset phase ran and recorded its own notification
             try:
                 yield _sse_event({"type": "step", "step": "resetting", "message": f"Resetting {label}…"})
                 if _CHIP_RESET_LOCK.locked():
@@ -4054,9 +4066,13 @@ class ResetStreamView(View):
                         force_refresh=False,
                         success_msg=f"Reset of {label} completed successfully",
                         partial_msg=f"Reset of {label} did not complete successfully. Manual intervention may be required.",
+                        announce_success=True,
                     ):
                         yield event
+                finished = True
             except Exception as e:
+                if not finished:
+                    await asyncio.to_thread(notify_reset, False, device_ids)
                 # Always emit a terminal event so the client never sees an abrupt
                 # close ("Connection to stream lost") on an unexpected failure.
                 logger.error(f"Reset stream for {label} failed: {e}", exc_info=True)
@@ -4121,6 +4137,7 @@ async def _run_reset_all_job():
         _reset_all_write_state(state)
 
     _reset_all_write_state(state)
+    notified = False  # whether this job's outcome is already in the notifications feed
     try:
         # Phase 1: stop & remove every deployed model, then verify and retry any
         # survivors so a model is never left running.
@@ -4157,6 +4174,10 @@ async def _run_reset_all_job():
             state["ok"] = False
             state["error"] = "Could not delete: " + ", ".join(state["remaining"])
             _reset_all_write_state(state)
+            notified = True
+            await asyncio.to_thread(
+                notify_reset, False, (), "Some models could not be stopped: " + ", ".join(state["remaining"])
+            )
             return
 
         # Phase 2: reset the whole board (only once every model is gone).
@@ -4164,23 +4185,23 @@ async def _run_reset_all_job():
         _log("All models stopped — resetting board…")
         reset_ok = False
         async with _CHIP_RESET_LOCK:
-            async for kind, payload in _astream_tt_smi_reset([], force_refresh=True):
+            async for kind, payload in _astream_tt_smi_reset([], force_refresh=True, announce_success=True):
                 if kind == "log":
                     _log(payload)
                 else:
                     reset_ok = bool(payload)
+                    notified = True
 
         state["step"] = "done"
         state["done"] = True
         state["ok"] = reset_ok
-        if reset_ok:
-            await asyncio.to_thread(notify_reset, True)
         if not reset_ok:
             state["error"] = "Board reset did not complete successfully. Manual intervention may be required."
         _reset_all_write_state(state)
     except Exception as e:
         logger.exception("reset_all job failed")
-        await asyncio.to_thread(notify_reset, False)
+        if not notified:
+            await asyncio.to_thread(notify_reset, False)
         state["step"] = "done"
         state["done"] = True
         state["ok"] = False

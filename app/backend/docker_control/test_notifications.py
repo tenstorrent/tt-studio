@@ -9,7 +9,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.test import SimpleTestCase
 from rest_framework.test import APIRequestFactory
@@ -86,6 +86,14 @@ class EventLogTests(IsolatedStoreTestCase):
         self.assertLessEqual(len(event["title"]), 120)
         self.assertEqual(event["body"], "first line")
 
+    def test_the_feed_id_persists_and_changes_with_a_new_feed(self):
+        log = self._log()
+        log.emit("model_ready", "x")
+        self.assertRegex(log.feed_id(), r"^[0-9a-f]{32}$")
+        self.assertEqual(self._log().feed_id(), log.feed_id())
+        (Path(self._tmp.name) / "events.json").unlink()
+        self.assertNotEqual(self._log().feed_id(), log.feed_id())
+
     def test_a_corrupt_file_starts_fresh(self):
         path = Path(self._tmp.name) / "events.json"
         path.write_text("{not json")
@@ -151,6 +159,32 @@ class ReadinessTrackerTests(SimpleTestCase):
         ready = tracker.tick([_dep(1, "running"), _dep(2, "running")], lambda d: True)
         self.assertEqual([d.id for d in ready], [1])
 
+    def test_a_slow_probe_after_a_restart_is_not_a_new_ready(self):
+        # First seen running (backend restarted under a long-running model): a
+        # failed or timed-out probe doesn't make it warming, so recovery is silent.
+        tracker = ReadinessTracker()
+        self.assertEqual(tracker.tick([_dep(1, "running")], lambda d: False), [])
+        self.assertFalse(tracker.is_warming(1))
+        self.assertEqual(tracker.tick([_dep(1, "running")], lambda d: True), [])
+        # Answering "starting" does make it warming.
+        tracker.tick([_dep(2, "running")], lambda d: None)
+        self.assertTrue(tracker.is_warming(2))
+        self.assertEqual(
+            [d.id for d in tracker.tick([_dep(2, "running")], lambda d: True)], [2]
+        )
+
+    def test_undecided_models_stop_being_probed(self):
+        tracker = ReadinessTracker()
+        probe = MagicMock(return_value="skip")
+        tracker.tick([_dep(1, "running")], probe, now=0)
+        tracker.tick(
+            [_dep(1, "running")], probe, now=notifications._UNDECIDED_SECONDS + 1
+        )
+        tracker.tick(
+            [_dep(1, "running")], probe, now=notifications._UNDECIDED_SECONDS + 20
+        )
+        self.assertEqual(probe.call_count, 1)
+
     def test_probes_per_tick_are_bounded(self):
         tracker = ReadinessTracker()
         probe = MagicMock(return_value=None)
@@ -178,12 +212,31 @@ class ReadinessTrackerTests(SimpleTestCase):
         with patch.object(notifications, "_tracker", tracker), patch.object(
             ModelDeployment.objects, "filter", return_value=records
         ), patch.object(
-            notifications, "_probe_health", return_value=True
+            notifications, "_make_probe", return_value=lambda d: True
         ), patch.object(
             notifications, "_emit", side_effect=lambda *a, **k: events.append((a, k))
         ):
             notifications.watch_tick()
         self.assertEqual(events[0][0][:2], ("model_ready", "M is ready"))
+
+    def test_watch_tick_reads_the_cache_without_refreshing_it_and_probes_quietly(self):
+        cid = "c" * 64
+        records = [_dep(7, "running", container_id=cid)]
+        entry = {"health_url": "model-host:7000/health", "model_impl": None}
+        with patch.object(notifications, "_tracker", ReadinessTracker()), patch.object(
+            ModelDeployment.objects, "filter", return_value=records
+        ), patch(
+            "model_control.model_utils.read_deploy_cache",
+            return_value={cid[:12]: entry},
+        ) as read, patch(
+            "model_control.model_utils.get_deploy_cache"
+        ) as refresh, patch(
+            "model_control.model_utils.health_check", return_value=(None, "")
+        ) as check:
+            notifications.watch_tick()
+        read.assert_called_once()
+        refresh.assert_not_called()
+        self.assertTrue(check.call_args.kwargs["quiet"])
 
 
 CONTAINER_ID = "a" * 64
@@ -243,6 +296,49 @@ class HookTests(IsolatedStoreTestCase):
         self.assertEqual([e["kind"] for e in events], ["model_stopped_unexpectedly"])
         self.assertEqual(events[0]["title"], "x stopped unexpectedly")
 
+    def _die(self, side_effect=None):
+        docker = MagicMock()
+        docker.get_container.side_effect = side_effect or ContainerNotFound(
+            CONTAINER_ID
+        )
+        with patch.object(
+            health_monitor, "get_docker_client", return_value=docker
+        ), patch.object(health_monitor, "_service_unreachable", False), patch.object(
+            health_monitor, "_remove_dead_container_in_background"
+        ):
+            health_monitor.check_container_health()
+
+    def _running(self):
+        return ModelDeployment.objects.create(
+            container_id=CONTAINER_ID,
+            container_name="c",
+            model_name="ns/x",
+            device="p150",
+            status="running",
+            port=7000,
+        )
+
+    def test_a_death_during_warm_up_is_a_failed_start(self):
+        dep = self._running()
+        tracker = ReadinessTracker()
+        tracker.tick([dep], lambda d: None)  # answered "starting", never ready
+        with patch.object(notifications, "_tracker", tracker):
+            self._die()
+        events = notifications.event_log.since(0)
+        self.assertEqual([e["kind"] for e in events], ["model_failed"])
+        self.assertEqual(events[0]["title"], "x couldn't start")
+
+    def test_a_stop_racing_the_poll_is_not_a_crash(self):
+        dep = self._running()
+
+        def user_stops(_cid):
+            dep.stopped_by_user = True
+            dep.save()
+            raise ContainerNotFound(CONTAINER_ID)
+
+        self._die(user_stops)
+        self.assertEqual(self._kinds(), [])
+
     def test_a_stale_starting_record_emits_model_failed(self):
         dep = self._starting()
         dep.deployed_at = datetime.now(timezone.utc) - timedelta(hours=1)
@@ -265,6 +361,106 @@ class HookTests(IsolatedStoreTestCase):
         events = notifications.event_log.since(0)
         self.assertEqual([e["kind"] for e in events], ["board_reset_failed"])
         self.assertEqual(events[0]["title"], "Chips 0, 1 couldn't be reset")
+
+    def _run_reset(self, agen_factory, returncode):
+        proc = MagicMock(returncode=returncode)
+        proc.stdout.readline = AsyncMock(return_value=b"")
+        proc.wait = AsyncMock(return_value=returncode)
+
+        async def run():
+            async for _ in agen_factory():
+                pass
+
+        with patch.object(
+            views.asyncio, "create_subprocess_exec", AsyncMock(return_value=proc)
+        ), patch.object(SystemResourceService, "set_resetting_state"), patch.object(
+            SystemResourceService, "clear_device_state_cache"
+        ), patch.object(SystemResourceService, "force_refresh_tt_smi_cache"):
+            asyncio.run(run())
+        return self._kinds()
+
+    def test_a_user_reset_announces_success_but_a_stop_and_reset_does_not(self):
+        stop_phase = lambda: views._astream_reset_phase(  # noqa: E731
+            [0], force_refresh=False, success_msg="ok", partial_msg="no"
+        )
+        self.assertEqual(self._run_reset(stop_phase, 0), [])
+        user_reset = lambda: views._astream_reset_phase(  # noqa: E731
+            [0],
+            force_refresh=False,
+            success_msg="ok",
+            partial_msg="no",
+            announce_success=True,
+        )
+        self.assertEqual(self._run_reset(user_reset, 0), ["board_reset_done"])
+
+    def test_reset_all_reports_once(self):
+        async def stop_nothing(cid, label):
+            yield f"{label} is still running"
+
+        def reset_all(remaining):
+            async def go():
+                with patch.object(
+                    views,
+                    "get_container_status",
+                    side_effect=[{}, remaining, remaining, remaining, remaining],
+                ), patch.object(views, "_reset_all_write_state"), patch.object(
+                    views, "_astream_stop_remove_container", stop_nothing
+                ):
+                    await views._run_reset_all_job()
+                    return
+                yield  # pragma: no cover
+
+            return go()
+
+        # Models that won't stop: one failure, no reset.
+        self.assertEqual(
+            self._run_reset(lambda: reset_all({"cid": {"name": "m"}}), 0),
+            ["board_reset_failed"],
+        )
+        self.assertEqual(
+            notifications.event_log.since(0)[-1]["body"],
+            "Some models could not be stopped: m",
+        )
+        # Reset ran and succeeded: one success.
+        self.assertEqual(
+            self._run_reset(lambda: reset_all({}), 0),
+            ["board_reset_failed", "board_reset_done"],
+        )
+
+    def test_reset_all_failing_after_the_reset_does_not_report_twice(self):
+        writes = []
+
+        def write(state):
+            # The final "done" write fails once, after tt-smi has already reported.
+            writes.append(state.get("step"))
+            if state.get("step") == "done" and writes.count("done") == 1:
+                raise OSError("disk full")
+
+        async def go():
+            with patch.object(
+                views, "get_container_status", return_value={}
+            ), patch.object(views, "_reset_all_write_state", side_effect=write):
+                await views._run_reset_all_job()
+            return
+            yield  # pragma: no cover
+
+        self.assertEqual(self._run_reset(go, 1), ["board_reset_failed"])
+        self.assertEqual(writes.count("done"), 2)  # the except path ran too
+
+    def test_board_api_reset_reports_its_outcome(self):
+        from board_control.views import DeviceResetView
+
+        request = APIRequestFactory().post("/board/device-reset/")
+        with patch(
+            "docker_control.docker_utils.perform_reset",
+            return_value={"status": "success"},
+        ):
+            DeviceResetView.as_view()(request)
+        with patch(
+            "docker_control.docker_utils.perform_reset", side_effect=RuntimeError("x")
+        ):
+            DeviceResetView.as_view()(APIRequestFactory().post("/board/device-reset/"))
+        self.assertEqual(self._kinds(), ["board_reset_done", "board_reset_failed"])
 
     def test_fresh_tt_smi_telemetry_feeds_the_heat_alert(self):
         reading = {
@@ -309,6 +505,7 @@ class EventsEndpointTests(IsolatedStoreTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual([e["seq"] for e in response.data["events"]], [2, 3])
         self.assertEqual(response.data["latest"], 3)
+        self.assertEqual(response.data["feed_id"], notifications.event_log.feed_id())
         self.assertEqual(len(self._get().data["events"]), 3)
 
     def test_since_must_be_a_non_negative_integer(self):

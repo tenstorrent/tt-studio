@@ -28,6 +28,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
 
@@ -97,6 +98,9 @@ class EventLog:
         self._loaded = False
         self._events: List[dict] = []
         self._seq = 0
+        # Identifies this feed: a new one (lost or wiped file) restarts seq at 1,
+        # so clients reset their read markers when it changes.
+        self._feed_id = ""
 
     @property
     def path(self) -> Path:
@@ -117,10 +121,15 @@ class EventLog:
             self._events = sorted(events, key=lambda e: e["seq"])[-self._cap :]
             stored = data.get("seq") if isinstance(data.get("seq"), int) else 0
             self._seq = max([stored] + [e["seq"] for e in self._events])
+            feed_id = data.get("feed_id")
+            if isinstance(feed_id, str) and re.fullmatch(r"[0-9a-f]{32}", feed_id):
+                self._feed_id = feed_id
         except FileNotFoundError:
             pass
         except Exception as e:
             logger.warning(f"Could not read notifications, starting fresh: {e}")
+        if not self._feed_id:
+            self._feed_id = uuid.uuid4().hex
 
     def _save(self) -> None:
         path = self.path
@@ -128,7 +137,14 @@ class EventLog:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             with open(tmp, "w") as f:
-                json.dump({"seq": self._seq, "events": self._events}, f)
+                json.dump(
+                    {
+                        "feed_id": self._feed_id,
+                        "seq": self._seq,
+                        "events": self._events,
+                    },
+                    f,
+                )
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, path)
@@ -198,6 +214,11 @@ class EventLog:
             self._load()
             return self._seq
 
+    def feed_id(self) -> str:
+        with self._lock:
+            self._load()
+            return self._feed_id
+
 
 event_log = EventLog()
 
@@ -235,7 +256,14 @@ def notify_model_failed(deployment, detail: Optional[str] = None) -> None:
 
 
 def notify_unexpected_stop(deployment) -> None:
-    """A running model's container died without the user stopping it."""
+    """A running model's container died without the user stopping it.
+
+    One that never became ready (still warming up, as far as the readiness watcher
+    knows) didn't stop: it failed to start, and is reported that way.
+    """
+    if _tracker.is_warming(getattr(deployment, "id", None)):
+        notify_model_failed(deployment)
+        return
     name = display_model(getattr(deployment, "model_name", None))
     body = (
         getattr(deployment, "failure_message", None)
@@ -250,7 +278,9 @@ def notify_unexpected_stop(deployment) -> None:
     )
 
 
-def notify_reset(ok: bool, device_ids: Iterable[int] = ()) -> None:
+def notify_reset(
+    ok: bool, device_ids: Iterable[int] = (), detail: Optional[str] = None
+) -> None:
     """A board or chip reset finished."""
     ids = [str(d) for d in device_ids]
     what = f"Chip{'s' if len(ids) > 1 else ''} {', '.join(ids)}" if ids else "The board"
@@ -265,7 +295,8 @@ def notify_reset(ok: bool, device_ids: Iterable[int] = ()) -> None:
         _emit(
             "board_reset_failed",
             f"{what} couldn't be reset",
-            "Manual intervention may be required; try the reset again or power-cycle the host.",
+            detail
+            or "Manual intervention may be required; try the reset again or power-cycle the host.",
             link=DEPLOYMENTS_LINK,
         )
 
@@ -313,7 +344,7 @@ def observe_chip_temperatures(devices: Iterable[dict]) -> None:
             _emit(
                 "chips_hot",
                 f"Chip {chip} is hot: {temp:.0f} °C",
-                "Check the host's airflow; the chip will throttle to protect itself.",
+                "Check the host's airflow and cooling.",
                 link=DEPLOYMENTS_LINK,
             )
     except Exception as e:
@@ -324,11 +355,14 @@ def observe_chip_temperatures(devices: Iterable[dict]) -> None:
 # Readiness watcher
 # ---------------------------------------------------------------------------
 
-WATCH_INTERVAL_SECONDS = 10
+WATCH_INTERVAL_SECONDS = 15
 # Probes per tick, so a pile of warming models can't stall the loop.
 _MAX_PROBES_PER_TICK = 8
 # A model still not ready after this long is left to the deploy UI.
 _GIVE_UP_SECONDS = 6 * 60 * 60
+# A running model that never reported "starting" (not in the deploy cache, or its
+# probe errors) is stopped being probed after this long, silently.
+_UNDECIDED_SECONDS = 5 * 60
 # A model first seen already healthy is announced only if it was deployed this
 # recently (a fast model can go starting -> ready between two ticks); older ones
 # were ready before the watcher started and are not news.
@@ -337,12 +371,27 @@ _FRESH_SECONDS = 5 * 60
 
 class ReadinessTracker:
     """Announces a deployment once, the first time it turns healthy after being
-    seen starting. Pure bookkeeping: the caller supplies records and a probe."""
+    seen warming up. Pure bookkeeping: the caller supplies records and a probe.
+
+    Warming means this process saw the record ``starting`` or its probe answer
+    "starting". A model first seen running whose probe fails or times out is not
+    warming: after a backend restart that is a long-running model having a slow
+    moment, and its later recovery is not news.
+    """
 
     def __init__(self):
         self._first_seen: Dict[int, float] = {}  # unsettled deployment id -> first seen
-        self._warming: set = set()  # ids seen starting / not yet healthy
+        self._warming: set = set()  # ids seen starting, never yet healthy
         self._settled: set = set()  # ids announced, or not news
+        self._lock = threading.Lock()
+
+    def is_warming(self, dep_id) -> bool:
+        """Whether this deployment was seen warming up and never became ready.
+
+        Read from the health monitor's thread without the lock: a set membership
+        check is atomic, and taking the lock could wait out a tick's probes.
+        """
+        return dep_id in self._warming
 
     def tick(
         self, deployments: Iterable, probe: Callable, now: Optional[float] = None
@@ -350,65 +399,64 @@ class ReadinessTracker:
         """Returns the deployments that just became ready.
 
         ``probe(dep)`` returns True (healthy), None (still starting), False
-        (unhealthy), "skip" (can't tell yet, e.g. not in the deploy cache) or
-        "ignore" (health can't be probed for this model at all).
+        (unhealthy or unreachable), "skip" (can't tell, e.g. not in the deploy
+        cache) or "ignore" (health can't be probed for this model at all).
         """
         now = time.time() if now is None else now
         ready = []
         live_ids = set()
         probes = 0
-        for dep in deployments:
-            dep_id = getattr(dep, "id", None)
-            status = getattr(dep, "status", None)
-            if dep_id is None or status not in ("starting", "running"):
-                continue
-            live_ids.add(dep_id)
-            if dep_id in self._settled:
-                continue
-            self._first_seen.setdefault(dep_id, now)
-            if status == "starting":
-                self._warming.add(dep_id)
-                continue
-            if now - self._first_seen[dep_id] > _GIVE_UP_SECONDS:
-                self._settled.add(dep_id)
-                continue
-            if probes >= _MAX_PROBES_PER_TICK:
-                continue
-            probes += 1
-            result = probe(dep)
-            if result is True:
-                deployed_at = getattr(dep, "deployed_at", None)
-                fresh = (
-                    deployed_at is not None
-                    and now - deployed_at.timestamp() < _FRESH_SECONDS
-                )
-                if dep_id in self._warming or fresh:
-                    ready.append(dep)
-                self._settled.add(dep_id)
-            elif result == "ignore":
-                self._settled.add(dep_id)
-            elif result is None or result is False:
-                self._warming.add(dep_id)
-        # Forget settled or vanished deployments so the bookkeeping stays bounded.
-        self._settled &= live_ids
-        self._warming = {
-            k for k in self._warming if k in live_ids and k not in self._settled
-        }
-        self._first_seen = {
-            k: v
-            for k, v in self._first_seen.items()
-            if k in live_ids and k not in self._settled
-        }
+        with self._lock:
+            for dep in deployments:
+                dep_id = getattr(dep, "id", None)
+                status = getattr(dep, "status", None)
+                if dep_id is None or status not in ("starting", "running"):
+                    continue
+                live_ids.add(dep_id)
+                if dep_id in self._settled:
+                    continue
+                self._first_seen.setdefault(dep_id, now)
+                if status == "starting":
+                    self._warming.add(dep_id)
+                    continue
+                age = now - self._first_seen[dep_id]
+                if age > _GIVE_UP_SECONDS or (
+                    dep_id not in self._warming and age > _UNDECIDED_SECONDS
+                ):
+                    self._settled.add(dep_id)
+                    continue
+                if probes >= _MAX_PROBES_PER_TICK:
+                    continue
+                probes += 1
+                result = probe(dep)
+                if result is True:
+                    deployed_at = getattr(dep, "deployed_at", None)
+                    fresh = (
+                        deployed_at is not None
+                        and now - deployed_at.timestamp() < _FRESH_SECONDS
+                    )
+                    if dep_id in self._warming or fresh:
+                        ready.append(dep)
+                    self._settled.add(dep_id)
+                elif result == "ignore":
+                    self._settled.add(dep_id)
+                elif result is None:
+                    self._warming.add(dep_id)
+            # Forget settled or vanished deployments so the bookkeeping stays bounded.
+            self._settled &= live_ids
+            self._warming = {
+                k for k in self._warming if k in live_ids and k not in self._settled
+            }
+            self._first_seen = {
+                k: v
+                for k, v in self._first_seen.items()
+                if k in live_ids and k not in self._settled
+            }
         return ready
 
 
-def _probe_health(dep):
-    """The deployment's health the way the models page reads it."""
-    from model_control.model_utils import get_deploy_cache, health_check, token_for
-    from shared_config.model_type_config import ModelTypes
-
-    cache = get_deploy_cache()
-    cid = getattr(dep, "container_id", "") or ""
+def _cache_entry(cache: dict, container_id: str) -> Optional[dict]:
+    cid = container_id or ""
     entry = cache.get(cid) or cache.get(cid[:12])
     if not entry and cid:
         entry = next(
@@ -419,17 +467,31 @@ def _probe_health(dep):
             ),
             None,
         )
-    if not entry or not entry.get("health_url"):
-        return "skip"
-    if getattr(entry.get("model_impl"), "model_type", None) == ModelTypes.UNKNOWN:
-        return "ignore"
-    passed, _ = health_check(
-        "http://" + entry["health_url"],
-        json_data=None,
-        timeout=3,
-        auth_token=token_for(entry.get("jwt_secret")),
-    )
-    return passed
+    return entry
+
+
+def _make_probe(cache: dict) -> Callable:
+    """A probe reading health the way the models page does, against one snapshot
+    of the deploy cache. Quiet: it logs at debug level."""
+    from model_control.model_utils import health_check, token_for
+    from shared_config.model_type_config import ModelTypes
+
+    def probe(dep):
+        entry = _cache_entry(cache, getattr(dep, "container_id", ""))
+        if not entry or not entry.get("health_url"):
+            return "skip"
+        if getattr(entry.get("model_impl"), "model_type", None) == ModelTypes.UNKNOWN:
+            return "ignore"
+        passed, _ = health_check(
+            "http://" + entry["health_url"],
+            json_data=None,
+            timeout=3,
+            auth_token=token_for(entry.get("jwt_secret")),
+            quiet=True,
+        )
+        return passed
+
+    return probe
 
 
 _tracker = ReadinessTracker()
@@ -437,11 +499,15 @@ _tracker = ReadinessTracker()
 
 def watch_tick() -> None:
     from docker_control.models import ModelDeployment
+    from model_control.model_utils import read_deploy_cache
 
     deployments = list(
         ModelDeployment.objects.filter(status__in=["starting", "running"])
     )
-    for dep in _tracker.tick(deployments, _probe_health):
+    # Read the deploy cache as the UI and deploy paths last left it: refreshing
+    # it here would list containers and reconcile the store on our own schedule.
+    cache = read_deploy_cache() if deployments else {}
+    for dep in _tracker.tick(deployments, _make_probe(cache)):
         _emit(
             "model_ready",
             f"{display_model(dep.model_name)} is ready",
