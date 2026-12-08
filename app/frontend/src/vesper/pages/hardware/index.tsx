@@ -22,6 +22,7 @@ import {
   type HardwareDevice,
 } from "@/src/vesper/hooks/use-hardware";
 import { CardGroup } from "./components/card-group";
+import { HistorySection } from "./components/history-section";
 import {
   DetectingHardware,
   ResettingHardware,
@@ -139,6 +140,7 @@ export default function HardwarePage() {
               />
             ))}
           </div>
+          <HistorySection />
         </div>
       )}
 
