@@ -338,6 +338,9 @@ def _run(args):
   {C_YELLOW}TT_STUDIO_DISABLE_HF_XET{C_RESET}            Set true to disable Hugging Face Xet
                                       transfer for weight downloads and use
                                       plain HTTPS instead (slower; default off)
+  {C_YELLOW}HF_ENDPOINT{C_RESET}                         Hugging Face base URL for the backend's
+                                      Hub lookups (https only; default
+                                      https://huggingface.co)
   {C_YELLOW}TT_NEWS_FEED_URL{C_RESET}                    News feed for the What's new page (https
                                       JSON Feed); empty turns it off
 

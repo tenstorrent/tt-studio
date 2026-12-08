@@ -104,6 +104,7 @@ services:
       - BACKEND_API_HOSTNAME
       - JWT_SECRET
       - HF_TOKEN
+      - HF_ENDPOINT
       - TTS_API_KEY
       - TAVILY_API_KEY
       - TT_INFERENCE_ARTIFACT_BRANCH
