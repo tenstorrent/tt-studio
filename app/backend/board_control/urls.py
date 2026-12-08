@@ -23,4 +23,8 @@ urlpatterns = [
     # Unified device state & reset (new)
     path("device-state/", views.DeviceStateView.as_view(), name="device-state"),
     path("device-reset/", views.DeviceResetView.as_view(), name="device-reset"),
+
+    # Power/temperature history and energy totals for the Hardware page
+    path("history/", views.HardwareHistoryView.as_view(), name="hardware-history"),
+    path("energy/", views.EnergyView.as_view(), name="hardware-energy"),
 ]

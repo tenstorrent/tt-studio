@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
+import time
+
 from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -9,6 +11,8 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
 from shared_config.logger_config import get_logger
 from .services import SystemResourceService
+from .history import parse_range
+from .history_recorder import get_history
 from .models import HardwareSnapshot, DeviceTelemetry, HardwareAlert
 from django.utils import timezone
 
@@ -302,3 +306,40 @@ class DeviceResetView(APIView):
                 "message": str(e),
                 "attempts_used": 0,
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+class HardwareHistoryView(APIView):
+    """
+    GET /board-api/history/?range=1h|24h
+
+    Recorded board history: ``{range, step_s, points: [{t, chips: [{temp_c,
+    power_w, aiclk_mhz}], box_power_w}]}``. Empty points when nothing has been
+    recorded (no hardware, or the recorder hasn't sampled yet).
+    """
+
+    def get(self, request, *args, **kwargs):
+        try:
+            range_key = parse_range(request.query_params.get("range"))
+        except ValueError as e:
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            body = get_history().range(range_key, time.time())
+        except Exception as e:
+            logger.error(f"Error reading hardware history: {e}")
+            return Response({"error": "Could not read hardware history"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        return Response({"range": range_key, **body}, status=status.HTTP_200_OK)
+
+
+class EnergyView(APIView):
+    """
+    GET /board-api/energy/
+
+    Board energy in Wh: ``{today_wh, month_wh, all_time_wh, days: [{date, wh}]}``
+    (local calendar days, oldest first).
+    """
+
+    def get(self, request, *args, **kwargs):
+        try:
+            return Response(get_history().energy(time.time()), status=status.HTTP_200_OK)
+        except Exception as e:
+            logger.error(f"Error reading energy totals: {e}")
+            return Response({"error": "Could not read energy totals"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)

@@ -1,0 +1,85 @@
+{
+  "time": "2026-01-01T12:00:00.000000",
+  "host_info": {
+    "OS": "Linux",
+    "Distro": "Ubuntu 22.04 LTS",
+    "Kernel": "6.0.0-generic",
+    "Hostname": "example-host",
+    "Platform": "x86_64",
+    "Python": "3.10.12",
+    "Memory": "256.00 GB",
+    "Driver": "TT-KMD 2.0.0"
+  },
+  "device_info": [
+    {
+      "smbus_telem": {
+        "BOARD_ID_HIGH": "0x00000000",
+        "BOARD_ID_LOW": "0x00000000",
+        "ASIC_TEMPERATURE": "0x2d8000",
+        "TDP": "0x30",
+        "AICLK": "0x3e8"
+      },
+      "board_info": {
+        "bus_id": "0000:01:00.0",
+        "board_type": "p300c",
+        "board_id": "0000000000000000",
+        "coords": "N/A",
+        "dram_status": true,
+        "dram_speed": "16G",
+        "pcie_speed": 5,
+        "pcie_width": "16"
+      },
+      "telemetry": {
+        "voltage": "0.80",
+        "current": "36.0",
+        "power": "48.5",
+        "aiclk": "1350",
+        "asic_temperature": "52.3",
+        "fan_speed": "40",
+        "heartbeat": "1234"
+      },
+      "firmwares": {
+        "fw_bundle_version": "0.0.0.0",
+        "cm_fw": "0.0.0.0"
+      },
+      "limits": {
+        "vdd_min": "0.70",
+        "vdd_max": "0.90",
+        "tdp_limit": "150",
+        "tdc_limit": "200",
+        "asic_fmax": "1350",
+        "therm_trip_l1_limit": "90",
+        "thm_limit": "110"
+      }
+    },
+    {
+      "smbus_telem": {
+        "BOARD_ID_HIGH": "0x00000000",
+        "BOARD_ID_LOW": "0x00000000"
+      },
+      "board_info": {
+        "bus_id": "0000:02:00.0",
+        "board_type": "p300c",
+        "board_id": "0000000000000000"
+      },
+      "telemetry": {
+        "voltage": "0.79",
+        "power": "0x2a",
+        "aiclk": 800,
+        "asic_temperature": " 47.0 "
+      }
+    },
+    {
+      "board_info": {
+        "bus_id": "0000:03:00.0",
+        "board_type": "p300c",
+        "board_id": "0000000000000000"
+      },
+      "telemetry": {
+        "power": "N/A",
+        "aiclk": "",
+        "asic_temperature": "NaN"
+      }
+    }
+  ]
+}
