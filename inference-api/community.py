@@ -246,28 +246,44 @@ def stop_bundle(repo_id: str, profile: Optional[str] = None) -> Dict[str, Any]:
 
 
 def cancel_serve(job_id: str) -> bool:
-    """End a community serve still in flight, and its container if it got one.
+    """End a community serve, whatever it has started by now.
 
-    False when ``job_id`` is no running community serve. Raises HTTPException when the
-    container could not be stopped, since it then still holds its chips.
+    A serve still in flight is stopped and so is its container. A v6 bundle's server
+    runs on the host in a session of its own, which killing the runner does not reach,
+    and it may have been started by a deploy that has since finished, so the servers
+    the job started are stopped by its id too. Chips and port are free once this returns.
+
+    False when ``job_id`` is no running serve and started no server. Raises
+    HTTPException when something could not be stopped, since it then still holds its chips.
     """
     with _serves_lock:
         serve = _serves.get(job_id)
-        if serve is None:
-            return False
-        serve["cancelled"] = True
-        process = serve["process"]
+        process = None
+        if serve is not None:
+            serve["cancelled"] = True
+            process = serve["process"]
+    if process is not None:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(process.pid, sig)
+                process.wait(timeout=30)
+                break
+            except ProcessLookupError:
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    # After the runner is gone, so it cannot start one more. A host it left waiting to
+    # be committed stands down by itself; one already running is ended here.
+    servers = bare_metal.servers_for_job(job_id)
+    if servers and not bare_metal.stop_servers(servers):
+        raise HTTPException(
+            status_code=500,
+            detail=f"the server started by job {job_id} did not stop; it still holds its chips",
+        )
+    if serve is None:
+        return bool(servers)
     if process is None:
         return True  # the runner never starts once the job is flagged
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(process.pid, sig)
-            process.wait(timeout=30)
-            break
-        except ProcessLookupError:
-            break
-        except subprocess.TimeoutExpired:
-            continue
     request = serve["request"]
     try:
         stop_bundle(request.repo_id, request.profile)
@@ -409,7 +425,8 @@ def create_community_router(
 
     def _drive_serve(job_id: str, request: CommunityRunRequest) -> None:
         """Stream the runner's NDJSON into the shared job stores."""
-        args = ["serve", request.repo_id]
+        # The job id lets a v6 bundle's host record which deploy started it.
+        args = ["serve", request.repo_id, "--job-id", job_id]
         if request.profile:
             args += ["--profile", request.profile]
         if request.service_port:
