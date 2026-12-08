@@ -195,6 +195,10 @@ def _do_sync(job_id: str, progress_data: dict) -> None:
                 dep.failure_reason = reason
                 dep.failure_message = raw_msg
             dep.save()
+            if job_status != "cancelled":
+                from docker_control.notifications import notify_model_failed
+
+                notify_model_failed(dep)
             logger.info(
                 f"[deployment_sync] Marked ModelDeployment for {dep.model_name} as stopped "
                 f"(FastAPI job status: {job_status}, failure_reason={dep.failure_reason})"

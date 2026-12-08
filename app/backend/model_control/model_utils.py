@@ -278,6 +278,29 @@ def _persist_probe_updates(cache, con_id: str, probed_updates: dict) -> None:
                 cache.set(con_id, latest, timeout=None)
 
 
+def read_deploy_cache():
+    """The deploy cache as it stands, without refreshing it from Docker.
+
+    For background readers that must not trigger get_canonical_deployments()
+    (and its store reconciliation) on their own schedule.
+    """
+    cache = caches[backend_config.django_deploy_cache_name]
+    with deploy_cache_lock(cache):
+        if isinstance(cache, LocMemCache):
+            raw_items = [
+                (k, v)
+                for k, v in cache._cache.items()
+                if not cache._has_expired(k)
+            ]
+        else:
+            raw_items = list(cache._cache.items())
+    # need to strip out the key version tag; unpickle outside cache._lock
+    return {
+        k.replace(":version:", ""): pickle.loads(v)
+        for k, v in raw_items
+    }
+
+
 def get_deploy_cache(canonical=None):
     """Running deployments keyed by container id.
 
@@ -285,29 +308,12 @@ def get_deploy_cache(canonical=None):
     so the cache is refreshed from it instead of querying Docker again.
     """
     # the cache is initialized when by docker_control is imported
-    def get_all_records():
-        cache = caches[backend_config.django_deploy_cache_name]
-        with deploy_cache_lock(cache):
-            if isinstance(cache, LocMemCache):
-                raw_items = [
-                    (k, v)
-                    for k, v in cache._cache.items()
-                    if not cache._has_expired(k)
-                ]
-            else:
-                raw_items = list(cache._cache.items())
-        # need to strip out the key version tag; unpickle outside cache._lock
-        return {
-            k.replace(":version:", ""): pickle.loads(v)
-            for k, v in raw_items
-        }
-
     global _last_deploy_cache_update
     now = time.monotonic()
     if canonical is not None or now - _last_deploy_cache_update > _DEPLOY_CACHE_TTL:
         update_deploy_cache(canonical)
         _last_deploy_cache_update = now
-    data = get_all_records()
+    data = read_deploy_cache()
 
     # Lazily enrich entries with max_model_len from the running vLLM container.
     # Once fetched it is persisted back into the cache so subsequent calls are free.
@@ -392,17 +398,24 @@ def _reports_not_ready(content) -> bool:
     return content.get("ready") is False or status_text in _NOT_READY_STATUSES
 
 
-def health_check(url, json_data, timeout=5, auth_token: str = None):
-    logger.info(f"calling health_url:= {url}")
+def health_check(url, json_data, timeout=5, auth_token: str = None, quiet: bool = False):
+    """Probe a model's health route: True (ready), None (starting), False (failed).
+
+    ``quiet`` logs at debug level, for background pollers that would otherwise
+    log every probe.
+    """
+    info = logger.debug if quiet else logger.info
+    error = logger.debug if quiet else logger.error
+    info(f"calling health_url:= {url}")
     try:
         headers = {"Authorization": f"Bearer {auth_token or encoded_jwt}"}
         response = requests.get(url, json=json_data, headers=headers, timeout=timeout)
     except requests.exceptions.ConnectionError as e:
         # Port not yet listening — container is still starting up
-        logger.info(f"Health check: connection refused (starting): {e}")
+        info(f"Health check: connection refused (starting): {e}")
         return None, str(e)
     except requests.RequestException as e:
-        logger.error(f"Health check failed (network error): {str(e)}")
+        error(f"Health check failed (network error): {str(e)}")
         return False, str(e)
 
     if response.status_code == 200:
@@ -412,9 +425,9 @@ def health_check(url, json_data, timeout=5, auth_token: str = None):
             content = {}
         if _reports_not_ready(content):
             # tt-dit apps answer 200 while their pipeline is still warming up.
-            logger.info(f"Health check: up but not ready yet: {content}")
+            info(f"Health check: up but not ready yet: {content}")
             return None, content
-        logger.info(f"Health check passed: {response.status_code}")
+        info(f"Health check passed: {response.status_code}")
         return True, content
 
     # Detect transient "still warming up" responses. The media-server stack
@@ -438,7 +451,7 @@ def health_check(url, json_data, timeout=5, auth_token: str = None):
     body_text = (body_detail or response.text or "").lower()
 
     if "not ready" in body_text or "still loading" in body_text or "starting up" in body_text:
-        logger.info(
+        info(
             f"Health check: model not ready yet (starting): "
             f"{response.status_code} {body_detail or response.text[:200]}"
         )
@@ -448,10 +461,10 @@ def health_check(url, json_data, timeout=5, auth_token: str = None):
     # the inference server to emit this is "service warming up", so treat as
     # starting rather than failed.
     if response.status_code == 503:
-        logger.info(f"Health check: 503 from {url} — treating as starting")
+        info(f"Health check: 503 from {url} — treating as starting")
         return None, body_detail or response.text[:200]
 
-    logger.error(f"Health check failed: {response.status_code} {response.text[:200]}")
+    error(f"Health check failed: {response.status_code} {response.text[:200]}")
     return False, response.text[:200]
 
 async def stream_response_from_agent_api(url: str, json_data: dict):

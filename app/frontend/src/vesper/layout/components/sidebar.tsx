@@ -8,6 +8,7 @@ import {
   ClockCounterClockwise,
   Document,
   Gear,
+  Globe,
   QuietBox,
   Tenstorrent,
   Sidebar as SidebarIcon,
@@ -21,6 +22,7 @@ import {
   HOMEPAGE_PATH,
   KNOWLEDGE_BASE_PATH,
   SETTINGS_PATH,
+  WHATS_NEW_PATH,
 } from "@/src/routes/route-config";
 import { useDeployments } from "@/src/vesper/hooks/use-deployments";
 import type { DemoLink, DeploymentItem } from "@/src/vesper/types";
@@ -164,12 +166,20 @@ export function Sidebar() {
           </div>
         )}
         <div className="px-vesper-4 pt-vesper-3 flex-1 flex flex-col justify-end">
-          <SidebarItem
-            href={SETTINGS_PATH}
-            icon={Gear}
-            label="Settings"
-            collapsed={collapsed}
-          />
+          <div className="flex flex-col gap-vesper-3">
+            <SidebarItem
+              href={WHATS_NEW_PATH}
+              icon={Globe}
+              label="What's new"
+              collapsed={collapsed}
+            />
+            <SidebarItem
+              href={SETTINGS_PATH}
+              icon={Gear}
+              label="Settings"
+              collapsed={collapsed}
+            />
+          </div>
           <div className="h-16 flex items-center justify-end">
             <IconButton
               icon={<SidebarIcon />}

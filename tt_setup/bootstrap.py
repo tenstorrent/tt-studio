@@ -47,7 +47,7 @@ _C_RED = "\x1b[1;31m" if _USE_COLOR else ""
 _C_GREEN = "\x1b[32m" if _USE_COLOR else ""
 _C_YELLOW = "\x1b[33m" if _USE_COLOR else ""
 _C_CYAN = "\x1b[36m" if _USE_COLOR else ""
-_C_PURPLE = "\x1b[38;5;99m" if _USE_COLOR else ""
+_C_ACCENT = "\x1b[38;5;74m" if _USE_COLOR else ""  # Tenstorrent teal
 _C_BOLD = "\x1b[1m" if _USE_COLOR else ""
 _C_DIM = "\x1b[2m" if _USE_COLOR else ""
 _C_RESET = "\x1b[0m" if _USE_COLOR else ""
@@ -61,7 +61,7 @@ _SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 class _Spinner:
     """A tiny stdlib stand-in for `console.step()` for the pre-Rich bootstrap.
 
-    Shows one calm line (`⠙ label…` in accent purple) while a block runs, then
+    Shows one calm line (`⠙ label…` in accent teal) while a block runs, then
     collapses it to `✓ label` (green) / `✗ label` (red). Animates only on a
     color-capable TTY; on a non-TTY / NO_COLOR it prints a single plain
     `⚙️  label…` start line and a plain `✓/✗ label`, so piped logs stay free of
@@ -88,7 +88,7 @@ class _Spinner:
         for frame in itertools.cycle(_SPINNER_FRAMES):
             if self._stop.is_set():
                 break
-            sys.stdout.write(f"\r{_C_PURPLE}{frame}{_C_RESET} {_C_DIM}{self.label}…{_C_RESET}")
+            sys.stdout.write(f"\r{_C_ACCENT}{frame}{_C_RESET} {_C_DIM}{self.label}…{_C_RESET}")
             sys.stdout.flush()
             time.sleep(0.1)
 
