@@ -15,7 +15,7 @@ import re
 import threading
 from datetime import timedelta
 from datetime import timezone as datetime_timezone
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 from shared_config.logger_config import get_logger
 from shared_config.model_config import get_model_chip_requirement
@@ -62,6 +62,21 @@ MULTI_CHIP_BOARD_SLOTS = {
     "P300Cx4": 8,
     "GALAXY": 32,
     "GALAXY_T3K": 32,
+}
+
+# Inference-server mesh device names that occupy the entire board rather than a
+# single constituent chip/card. Used as defense-in-depth alongside model specs.
+_WHOLE_BOARD_MESH_DEVICES = {
+    "t3k",
+    "t3000",
+    "n150x4",
+    "n300x4",
+    "p150x4",
+    "p150x8",
+    "p300x2",
+    "p300cx4",
+    "galaxy",
+    "galaxy_t3k",
 }
 
 STARTING_DEPLOYMENT_GRACE_PERIOD = timedelta(minutes=3)
@@ -173,28 +188,14 @@ class ChipSlotAllocator:
 
         # Build occupied slots map
         for deployment in active_deployments:
-            model_chips = self._get_chips_required(deployment.model_name)
-
-            if model_chips == 4:
-                # Multi-chip: mark ALL slots as occupied
-                for slot_id in range(min(4, self.total_slots)):  # Multi-chip models use up to 4 slots
-                    occupied_map[slot_id] = {
-                        "model_name": deployment.model_name,
-                        "deployment_id": deployment.id,
-                        "is_multi_chip": True,
-                        "port": deployment.port,
-                    }
-            else:
-                # Single-chip: mark requested slot(s)
-                for deployment_slot in self._get_deployment_device_ids(deployment):
-                    if deployment_slot >= self.total_slots:
-                        continue
-                    occupied_map[deployment_slot] = {
-                        "model_name": deployment.model_name,
-                        "deployment_id": deployment.id,
-                        "is_multi_chip": False,
-                        "port": deployment.port,
-                    }
+            slots, is_multi = self._deployment_slots(deployment)
+            for slot_id in slots:
+                occupied_map[slot_id] = {
+                    "model_name": deployment.model_name,
+                    "deployment_id": deployment.id,
+                    "is_multi_chip": is_multi,
+                    "port": deployment.port,
+                }
 
         # Chips held by containers TT-Studio did not deploy (another launcher, a
         # manual docker run, ...). A TT-Studio record wins when both claim a slot.
@@ -249,10 +250,27 @@ class ChipSlotAllocator:
                 chips_required = self._get_chips_required(model_name)
                 # The catalog's 4 means "whole board" (infer_chips_required only
                 # returns 1 or 4); an explicit count is a real mesh size.
-                if chips_required >= 4:
+                if chips_required >= 4 or (
+                    chips_required == 1 and self._requires_whole_board(model_name)
+                ):
                     chips_required = self.total_slots
 
-            # Advanced mode: manual override
+            # Whole-board models on multi-chip boards always occupy every chip slot,
+            # even when called with manual_override=0 (e.g. All Devices or CLI --device-id 0).
+            if self.total_slots > 1 and chips_required >= self.total_slots:
+                if manual_override not in (None, 0):
+                    raise AllocationError(
+                        f"{model_name} requires all {self.total_slots} chip slots "
+                        f"and cannot be pinned to device_id={manual_override}."
+                    )
+                device_id = self._allocate_multi_chip(model_name)
+                logger.info(
+                    f"Allocated whole-board device_id={device_id} for {model_name} "
+                    f"({chips_required} chips)"
+                )
+                return device_id
+
+            # Advanced mode: manual override (single chip or card-aligned group)
             if manual_override is not None:
                 validation = self._validate_manual_allocation(manual_override, chips_required, model_name)
                 if not validation["valid"]:
@@ -261,9 +279,7 @@ class ChipSlotAllocator:
                 return manual_override
 
             # Auto-allocation
-            if chips_required >= self.total_slots:
-                device_id = self._allocate_multi_chip(model_name)
-            elif chips_required > 1:
+            if chips_required > 1:
                 device_id = self._allocate_chip_group(model_name, chips_required)
             else:
                 device_id = self._allocate_single_chip(model_name)
@@ -349,12 +365,12 @@ class ChipSlotAllocator:
             conflicts = []
 
             for deployment in active_deployments:
-                model_chips = self._get_chips_required(deployment.model_name)
+                slots, _ = self._deployment_slots(deployment)
                 conflicts.append({
                     "model": deployment.model_name,
                     "deployment_id": deployment.id,
                     "slot": deployment.device_id,
-                    "chips": model_chips
+                    "chips": len(slots) or self._get_chips_required(deployment.model_name),
                 })
 
             seen_external = set()
@@ -443,13 +459,13 @@ class ChipSlotAllocator:
                 active_deployments = self._get_active_deployments()
                 occupying_model = None
                 for deployment in active_deployments:
-                    if device_id in self._get_deployment_device_ids(deployment):
-                        occupying_model = deployment.model_name
-                        break
-                    # Check if a multi-chip model is occupying all slots
-                    model_chips = self._get_chips_required(deployment.model_name)
-                    if model_chips == 4:
-                        occupying_model = f"{deployment.model_name} (multi-chip)"
+                    slots, is_multi = self._deployment_slots(deployment)
+                    if device_id in slots:
+                        occupying_model = (
+                            f"{deployment.model_name} (multi-chip)"
+                            if is_multi and device_id != getattr(deployment, "device_id", None)
+                            else deployment.model_name
+                        )
                         break
 
                 if occupying_model is None:
@@ -551,12 +567,55 @@ class ChipSlotAllocator:
             logger.warning(f"Could not query Docker for live containers; using DB records as-is: {e}")
             return None
 
+    def _requires_whole_board(self, model_name: str) -> bool:
+        """True when a non-training catalog model has no single-chip spec on this board."""
+        if self.total_slots <= 1 or self.board_type == "unknown":
+            return False
+        # Llama-3.1-8B also runs on one P300 card (the QB2 paired-chip path); a
+        # whole-board run of it is still caught by its recorded p300x2 device.
+        if self.board_type == "P300x2" and "llama-3.1-8b" in (model_name or "").lower():
+            return False
+        try:
+            from docker_control.docker_utils import deploys_whole_board
+            from shared_config.model_config import model_implmentations
+            from shared_config.model_type_config import ModelTypes
+        except Exception:
+            return False
+
+        matching = [
+            impl
+            for impl in model_implmentations.values()
+            if impl.model_name == model_name
+            and impl.model_type != ModelTypes.TRAINING
+        ]
+        return bool(matching) and all(
+            deploys_whole_board(impl, self.board_type) for impl in matching
+        )
+
+    def _deployment_slots(self, deployment: ModelDeployment) -> Tuple[List[int], bool]:
+        """Return (occupied_slot_ids, is_multi_chip) for an active deployment."""
+        model_chips = self._get_chips_required(deployment.model_name)
+        raw_device = getattr(deployment, "device", None)
+        device_name = raw_device.strip().lower() if isinstance(raw_device, str) else ""
+        if (
+            model_chips >= 4
+            or device_name in _WHOLE_BOARD_MESH_DEVICES
+            or self._requires_whole_board(deployment.model_name)
+        ):
+            return list(range(self.total_slots)), True
+
+        slots = [
+            slot for slot in self._get_deployment_device_ids(deployment)
+            if 0 <= slot < self.total_slots
+        ]
+        return slots, len(slots) > 1
+
     def _get_occupied_slots(self) -> Set[int]:
         """
         Returns set of occupied slot IDs.
 
-        Multi-chip deployments occupy slots 0-3.
-        Single-chip deployments occupy their specific device_id slot.
+        Multi-chip deployments occupy all board slots.
+        Single-chip deployments occupy their specific device_id slot(s).
 
         Returns:
             Set of occupied slot IDs
@@ -565,15 +624,8 @@ class ChipSlotAllocator:
         occupied = set()
 
         for deployment in active:
-            chips = self._get_chips_required(deployment.model_name)
-            if chips == 4:
-                # Multi-chip: occupies all 4 slots
-                occupied.update(range(min(4, self.total_slots)))
-            else:
-                # Single-chip: occupies specific slot(s)
-                for deployment_slot in self._get_deployment_device_ids(deployment):
-                    if deployment_slot < self.total_slots:
-                        occupied.add(deployment_slot)
+            slots, _ = self._deployment_slots(deployment)
+            occupied.update(slots)
 
         occupied.update(self._get_external_occupancy(active).keys())
         return occupied
