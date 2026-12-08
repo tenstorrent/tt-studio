@@ -135,6 +135,7 @@ from model_control.model_utils import (
     encoded_jwt,
     token_for,
     auth_headers,
+    get_model_name_from_container,
     _vllm_client,
     get_deploy_cache,
     get_max_tokens_limit,
