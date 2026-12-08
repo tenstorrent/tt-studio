@@ -474,3 +474,65 @@ def test_hf_endpoint_honors_the_env_var(monkeypatch, caplog, value, expected):
     assert hf_access._hf_endpoint() == expected
     rejected = bool(value) and expected != value.rstrip("/")
     assert ("Ignoring HF_ENDPOINT" in caplog.text) is rejected
+
+
+# --- gated-access probe (api.hf_access._check_repo) ----------------------------
+
+
+def _probe(responses, token=FAKE_TOKEN):
+    from api import hf_access
+
+    get = MagicMock(side_effect=responses)
+    with patch.object(hf_access.requests, "get", get):
+        return hf_access._check_repo(token, "owner/model"), get
+
+
+def test_probe_follows_a_same_host_redirect_with_the_token():
+    from api import hf_access
+
+    code, get = _probe(
+        [
+            _Resp(307, headers={"Location": "/owner/renamed/resolve/main/config.json"}),
+            _Resp(200, {}),
+        ]
+    )
+    assert code == 200
+    assert (
+        get.call_args_list[1].args[0]
+        == f"{hf_access.HF_ENDPOINT}/owner/renamed/resolve/main/config.json"
+    )
+    for call in get.call_args_list:
+        assert call.kwargs["allow_redirects"] is False
+        assert call.kwargs["headers"]["Authorization"] == f"Bearer {FAKE_TOKEN}"
+
+
+def test_probe_never_follows_a_cross_host_redirect():
+    # The Hub only redirects to its file storage once the read is authorized.
+    code, get = _probe([_Resp(302, headers={"Location": "https://evil.example/x"})])
+    assert code == 200
+    assert get.call_count == 1
+
+
+def test_probe_never_downgrades_to_http_on_the_same_host():
+    from api import hf_access
+
+    host = hf_access.HF_ENDPOINT.split("://", 1)[1]
+    _, get = _probe([_Resp(302, headers={"Location": f"http://{host}/x"})])
+    assert get.call_count == 1
+
+
+def test_probe_gives_up_after_too_many_redirects():
+    from api import hf_access
+
+    hops = [
+        _Resp(307, headers={"Location": f"/hop{i}"})
+        for i in range(hf_access.MAX_REDIRECTS + 1)
+    ]
+    code, get = _probe(hops)
+    assert code is None
+    assert get.call_count == hf_access.MAX_REDIRECTS + 1
+
+
+def test_probe_passes_through_a_denial():
+    code, _ = _probe([_Resp(403)])
+    assert code == 403

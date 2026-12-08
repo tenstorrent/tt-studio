@@ -12,6 +12,7 @@ import os
 
 import requests
 from typing import List, Dict, Optional
+from urllib.parse import urljoin, urlsplit
 
 
 def _hf_endpoint() -> str:
@@ -43,13 +44,34 @@ HF_GATED_MODELS = [
 ]
 
 
+MAX_REDIRECTS = 3
+
+
 def _check_repo(token: str, repo_id: str, filename: str = "config.json") -> Optional[int]:
+    """HTTP status for reading ``filename`` from ``repo_id`` with ``token``.
+
+    Redirects are followed only within the endpoint's own scheme and host, so the
+    token never leaves it. The Hub only hands out a redirect to its file storage
+    (another host) once it has authorized the read, so that counts as 200 without
+    being followed.
+    """
     url = f"{HF_ENDPOINT}/{repo_id}/resolve/main/{filename}"
     headers = {"User-Agent": "tt-studio"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    origin = urlsplit(url)[:2]
     try:
-        return requests.get(url, headers=headers, timeout=10, allow_redirects=True).status_code
+        for _ in range(MAX_REDIRECTS + 1):
+            with requests.get(
+                url, headers=headers, timeout=10, allow_redirects=False, stream=True
+            ) as resp:
+                if not resp.is_redirect:
+                    return resp.status_code
+                nxt = urljoin(url, resp.headers.get("Location", ""))
+                if urlsplit(nxt)[:2] != origin:
+                    return 200
+                url = nxt
+        return None  # too many redirects
     except Exception:
         return None
 

@@ -106,11 +106,12 @@ function Matches({
           chipStatus,
           inFlightByModel.get(model.id)
         );
-        const incompatible = model.is_compatible === false;
-        const note = incompatible
-          ? null
-          : action.inFlight
-            ? "Deploying now"
+        // a deploy already in flight can always be opened, as on the card
+        const incompatible = model.is_compatible === false && !action.inFlight;
+        const note = action.inFlight
+          ? "Deploying now"
+          : incompatible
+            ? null
             : action.disabledReason;
         return (
           <li
