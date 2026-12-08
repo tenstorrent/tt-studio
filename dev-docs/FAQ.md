@@ -58,6 +58,16 @@ mirror or a private/local registry, set `TT_STUDIO_IMAGE_REGISTRY` in `.env`
 ### How can I use TT-Studio as an AI playground?
 You can use TT-Studio as a comprehensive AI playground by setting `VITE_ENABLE_DEPLOYED=true` in your `.env` file and configuring the endpoints for various model types. This allows you to interact with external models through TT-Studio's unified interface for chat-based Language Models (LLMs), Computer Vision (YOLO), Speech Recognition (Whisper), and Image Generation (Stable Diffusion) without requiring local model deployment.
 
+### How do I give an app its own API key?
+Open **Settings → API keys**. TT-Studio serves an OpenAI-compatible API at `<TT-Studio URL>/models-api/openai/v1`; create a key per app (Open WebUI, a script, an IDE plugin) and send it as `Authorization: Bearer <key>` or `x-api-key: <key>`. The key is shown once; only a SHA-256 digest is stored (`backend_volume/app_keys.json`). Each key can be paused, given a requests-per-minute limit or an expiry, and revoked.
+
+How requests are authorized:
+- The internal `LITELLM_UPSTREAM_KEY` is always accepted, so the LiteLLM gateway and marketplace apps keep working.
+- Once any app key exists, every other request needs a valid app key (`401` if missing, unknown or expired, `403` if paused, `429` with `Retry-After` when over its limit).
+- With no app keys, the endpoint behaves as before: it requires `LITELLM_UPSTREAM_KEY` when that is set and is open when it isn't.
+
+Anyone who can open the TT-Studio UI can manage keys, so keep TT-Studio itself on a trusted network.
+
 ### Can I use TT-Studio for commercial purposes?
 
 ---
