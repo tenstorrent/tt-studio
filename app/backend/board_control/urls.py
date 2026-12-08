@@ -27,4 +27,6 @@ urlpatterns = [
     # Power/temperature history and energy totals for the Hardware page
     path("history/", views.HardwareHistoryView.as_view(), name="hardware-history"),
     path("energy/", views.EnergyView.as_view(), name="hardware-energy"),
+    # What's new: Tenstorrent ecosystem news (tt-awesome feed)
+    path("news/", views.NewsFeedView.as_view(), name="news-feed"),
 ]

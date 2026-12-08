@@ -123,6 +123,8 @@ These automate the release process in CONTRIBUTING.md (RC branch cut from `main`
 | `--report-bug` | Collect a diagnostics bundle (`logs/tt-studio-logs-ttbr-*.zip`) and write a ready-to-send support email to support@tenstorrent.com with it attached (`logs/tt-studio-bug-report-ttbr-*.eml`). |
 | `--verbose`, `-v` | Show full per-phase output instead of the calm summary (see [Verbose & calm output](#verbose--calm-output)). |
 | `--no-clear` | Don't clear the terminal at startup — keep whatever was already on screen and stream the full per-phase detail. Like `--verbose`, but it also preserves your scrollback. |
+| `--no-intro` | Skip the spinning-logo welcome that plays at startup (any key also skips it). `TT_STUDIO_NO_INTRO=1` does the same; it never plays under `--no-clear`, in CI, when output is piped, or on a terminal without colour or smaller than 40×12. |
+| `--logo [THEME]` | Spin the Tenstorrent logo in 3D ASCII until Ctrl-C. Themes: `teal` (default), `mint` (both Vesper), or the legacy `purple`. Piped output, a terminal without colour (`NO_COLOR`, `TERM=dumb`) or one smaller than 40×12 gets one still frame instead. |
 
 > **Important**: The `--skip-fastapi` option disables chat-based language models (LLMs) functionality. Only computer vision models (YOLO), image generation models (Stable Diffusion), and speech recognition models (Whisper) will be available for deployment and inference.
 

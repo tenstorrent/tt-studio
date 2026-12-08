@@ -15,13 +15,20 @@ TT_THEME = Theme({
     "error": "bold red",
     "muted": "dim",
     "tt": "magenta",
-    # Brand accent — matches the legacy C_TT_PURPLE (\033[38;5;99m). Used for
-    # panel borders/titles so the launcher reads as one cohesive theme.
-    "accent": "color(99)",
+    # Brand accent — Tenstorrent teal, the same colour as the spinning logo
+    # (tt_setup/logo.py), so the intro hands off to a launcher in one theme.
+    # Rich downgrades it to the nearest colour on 256-colour terminals; the
+    # raw-ANSI fallback is C_TT_ACCENT (\033[38;5;74m). Used for panel
+    # borders/titles so the launcher reads as one cohesive theme.
+    "accent": "#46afd2",
     # Bold accent as a single theme style. Rich can't resolve the markup combo
     # "[bold accent]" (a bold modifier + a *theme* style name), so use this named
     # style where a bold-accent span is needed (e.g. the active stepper node).
-    "accent.bold": "bold color(99)",
+    "accent.bold": "bold #46afd2",
+    # ...and the same style under the literal name "bold accent", so the many
+    # "[bold accent]…[/bold accent]" spans (panel titles, phase rules) resolve
+    # instead of silently rendering unstyled.
+    "bold accent": "bold #46afd2",
 })
 
 

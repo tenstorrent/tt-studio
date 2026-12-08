@@ -46,7 +46,7 @@ class TestCli(unittest.TestCase):
         output_without_ansi = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
         for flag in ("--dev", "--stop", "--purge-all", "--purge-model", "--help-env",
                      "--no-sudo", "--logs", "--info", "--uninstall", "--switch",
-                     "--build-images", "--no-clear", "--auto-deploy", "--browser"):
+                     "--build-images", "--no-clear", "--auto-deploy", "--browser", "--logo"):
             self.assertIn(flag, output_without_ansi)
 
     def test_info_flag_dispatches_to_ready_panel(self):
@@ -54,6 +54,26 @@ class TestCli(unittest.TestCase):
             result = runner.invoke(M.app, ["--info"])
         self.assertEqual(result.exit_code, 0)
         ready.assert_called_once()
+
+    def test_logo_flag_dispatches_with_theme(self):
+        for argv, theme in ((["--logo"], "teal"), (["--logo", "mint"], "mint"),
+                            (["--logo=PURPLE"], "purple"), (["--logo", "-v"], "teal")):
+            with patch("tt_setup.logo.run_logo", return_value=0) as spin:
+                result = runner.invoke(M.app, _cli_args._normalize_argv(argv))
+            self.assertEqual(result.exit_code, 0, argv)
+            spin.assert_called_once_with(theme)
+
+    def test_no_intro_flag_reaches_run_args(self):
+        for argv, expected in (([], False), (["--no-intro"], True)):
+            with patch.object(_cli_args, "_run") as run:
+                result = runner.invoke(M.app, argv)
+            self.assertEqual(result.exit_code, 0)
+            self.assertIs(run.call_args[0][0].no_intro, expected)
+
+    def test_logo_rejects_unknown_theme(self):
+        result = runner.invoke(M.app, ["--logo", "magenta"])
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("isn't a logo theme", result.output)
 
     def test_qb2_defaults_false_and_honors_true(self):
         # IS_QB2 is opt-in: unset defaults to false so the strict QB2 check only
