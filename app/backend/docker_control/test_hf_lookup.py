@@ -421,6 +421,7 @@ def test_lookup_end_to_end_never_returns_the_token():
         ("", "https://huggingface.co"),
         ("https://hf-mirror.example/", "https://hf-mirror.example"),
         ("ftp://hf-mirror.example", "https://huggingface.co"),
+        ("http://hf-mirror.example", "https://huggingface.co"),
     ],
 )
 def test_hf_endpoint_honors_the_env_var(monkeypatch, value, expected):

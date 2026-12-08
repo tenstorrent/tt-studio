@@ -14,9 +14,12 @@ from typing import List, Dict, Optional
 
 
 def _hf_endpoint() -> str:
-    """Hugging Face base URL, honoring ``HF_ENDPOINT`` as huggingface_hub does."""
+    """Hugging Face base URL, honoring ``HF_ENDPOINT`` as huggingface_hub does.
+
+    Only https endpoints are accepted, since the saved token is sent to it.
+    """
     value = (os.environ.get("HF_ENDPOINT") or "").strip().rstrip("/")
-    if value.startswith(("https://", "http://")):
+    if value.startswith("https://"):
         return value
     return "https://huggingface.co"
 
