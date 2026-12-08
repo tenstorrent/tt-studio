@@ -41,7 +41,7 @@ shared Rich layer in `tt_setup/console.py` — not raw `print()` + ANSI.**
 | `warning` | yellow | non-fatal warnings, "kept/skipped" |
 | `error` | bold red | failures, fatal errors |
 | `muted` | dim | secondary detail, hints, folded-by-nature text |
-| `accent` | purple `color(99)` (brand, == legacy `C_TT_PURPLE`) | panel borders/titles, headings |
+| `accent` | Tenstorrent teal `#46afd2` (brand, matches the logo; raw-ANSI `C_TT_ACCENT`) | panel borders/titles, headings |
 
 Markup form: `console.print("[accent]…[/accent]")`, `console.print(x, style="error")`. Combine
 attributes like `[bold accent]`. Escape user-derived text with `rich.markup.escape` (or

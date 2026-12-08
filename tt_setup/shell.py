@@ -303,6 +303,21 @@ def _git_value(args):
         return ""
 
 
+def launch_context():
+    """(branch, checkout path with ~, the user's first name) for the launch
+    banner and the intro's context line. A pip install has no checkout, so its
+    version stands in for the branch. Any of them may be ''."""
+    if install_mode.is_pip_install():
+        branch = install_mode.release_tag(install_mode.package_version()) or install_mode.package_version()
+    else:
+        branch = _git_value(["rev-parse", "--abbrev-ref", "HEAD"])
+    user_name = _git_value(["config", "user.name"])
+    name = user_name.split()[0] if user_name else ""
+    home = os.path.expanduser("~")
+    cwd = TT_STUDIO_ROOT.replace(home, "~", 1) if TT_STUDIO_ROOT.startswith(home) else TT_STUDIO_ROOT
+    return branch, cwd, name
+
+
 def display_welcome_banner(dev_mode=False):
     """Show the launch panel — Claude-Code-style: name + version in the top
     border, a two-column body (greeting + logo + context | getting-started)."""
@@ -313,15 +328,7 @@ def display_welcome_banner(dev_mode=False):
     if sys.stdout.isatty() and not sticky_active() and not no_clear():
         os.system('cls' if OS_NAME == 'Windows' else 'clear')
 
-    # A pip install has no checkout: show its version where the branch would go.
-    if install_mode.is_pip_install():
-        branch = install_mode.release_tag(install_mode.package_version()) or install_mode.package_version()
-    else:
-        branch = _git_value(["rev-parse", "--abbrev-ref", "HEAD"])
-    user_name = _git_value(["config", "user.name"])
-    name = user_name.split()[0] if user_name else ""
-    home = os.path.expanduser("~")
-    cwd = TT_STUDIO_ROOT.replace(home, "~", 1) if TT_STUDIO_ROOT.startswith(home) else TT_STUDIO_ROOT
+    branch, cwd, name = launch_context()
 
     greeting = f"Welcome back, {name}!" if name else "Welcome to TT Studio!"
 
