@@ -3,7 +3,8 @@
 
 import { useMemo, useState } from "react";
 import { Admonition } from "@tenstorrent/vesper/admonition";
-import { AI } from "@tenstorrent/vesper/icons";
+import { Button } from "@tenstorrent/vesper/button";
+import { AI, Link } from "@tenstorrent/vesper/icons";
 import { Skeleton } from "@tenstorrent/vesper/skeleton";
 import { Toggle } from "@tenstorrent/vesper/toggle";
 import { Typography } from "@tenstorrent/vesper/typography";
@@ -24,6 +25,7 @@ import {
 import { getVoiceAgentAvailability } from "../solutions";
 import { CatalogCard } from "./catalog-card";
 import { CatalogFiltersButton } from "./catalog-filters";
+import { HfLookupModal } from "./hf-lookup-modal";
 
 export type CatalogTab = "models" | "solutions";
 
@@ -52,6 +54,7 @@ export function Catalog({
   const catalog = useModelCatalog();
   const { chipStatus } = useChipStatus();
   const [filters, setFilters] = useState<CatalogFilters>(DEFAULT_FILTERS);
+  const [hfLookupOpen, setHfLookupOpen] = useState(false);
 
   const compatible = useMemo(
     () => getCompatibleModels(catalog.data ?? []),
@@ -100,13 +103,28 @@ export function Catalog({
           onValueChange={(value) => onTabChange(value as CatalogTab)}
         />
         {tab === "models" && (
-          <CatalogFiltersButton
-            filters={filters}
-            onChange={setFilters}
-            tasks={tasks}
-          />
+          <div className="flex items-center gap-vesper-3">
+            <Button
+              size="sm"
+              variant="subtle"
+              iconLeft={<Link />}
+              onClick={() => setHfLookupOpen(true)}
+            >
+              From Hugging Face
+            </Button>
+            <CatalogFiltersButton
+              filters={filters}
+              onChange={setFilters}
+              tasks={tasks}
+            />
+          </div>
         )}
       </div>
+      <HfLookupModal
+        open={hfLookupOpen}
+        onOpenChange={setHfLookupOpen}
+        onSelectModel={onSelectModel}
+      />
 
       {tab === "models" && loading && (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(17rem,1fr))] gap-vesper-6">

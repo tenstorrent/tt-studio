@@ -1,0 +1,433 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+"""Tests for finding a model to deploy from a pasted Hugging Face link.
+
+The parsing cases mirror the frontend's (``src/vesper/utils/hf-input.ts``) so the
+browser and the server accept and refuse the same input.
+"""
+
+import json
+from unittest.mock import MagicMock, patch
+
+import pytest
+import requests
+
+from docker_control import hf_lookup
+from docker_control.hf_lookup import (
+    cached_hf_facts,
+    fetch_hf_facts,
+    match_catalog,
+    parse_model_input,
+)
+
+FAKE_TOKEN = "hf_fake_token_for_tests_only"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_cache():
+    hf_lookup.clear_cache()
+    yield
+    hf_lookup.clear_cache()
+
+
+# --- parsing -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text, repo",
+    [
+        # Ported from TT Station's hfInput.test.ts
+        ("https://huggingface.co/Qwen/Qwen3-32B", "Qwen/Qwen3-32B"),
+        ("huggingface.co/tt-hous/qwen3.8-27b/tree/main", "tt-hous/qwen3.8-27b"),
+        (
+            "https://hf.co/changh95/qwen3.8-27b-p300x2?library=x",
+            "changh95/qwen3.8-27b-p300x2",
+        ),
+        (" https://huggingface.co/models/a/b/ ", "a/b"),
+        ("mando2222/qwen3-32b-blackhole-v51", "mando2222/qwen3-32b-blackhole-v51"),
+        # Every URL form this feature accepts
+        ("http://huggingface.co/meta-llama/Llama-3.1-8B", "meta-llama/Llama-3.1-8B"),
+        ("https://www.huggingface.co/a/b", "a/b"),
+        ("HTTPS://HuggingFace.co/a/b", "a/b"),
+        ("hf.co/owner/name", "owner/name"),
+        ("https://huggingface.co/a/b/", "a/b"),
+        ("https://huggingface.co/a/b//", "a/b"),
+        ("https://huggingface.co/a/b#model-card", "a/b"),
+        ("https://huggingface.co/a/b?x=1#frag", "a/b"),
+        ("https://huggingface.co/a/b/blob/main/config.json", "a/b"),
+        ("https://huggingface.co/a/b/resolve/main/x.safetensors", "a/b"),
+        ("https://huggingface.co/models/a/b/tree/main", "a/b"),
+        ("owner/name/", "owner/name"),
+        ("  owner/name  ", "owner/name"),
+        ("a_b/c.d-e", "a_b/c.d-e"),
+    ],
+)
+def test_reads_a_link_or_an_id(text, repo):
+    assert parse_model_input(text) == repo
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Ported from TT Station's hfInput.test.ts
+        "https://huggingface.co/Qwen",
+        "https://github.com/a/b",
+        "a b",
+        "",
+        # A bare catalog name is not a Hugging Face repo here (TT Station also
+        # looked names up in its own catalog; this feature only takes repos).
+        "Llama-3.1-8B-Instruct",
+        # Not model pages
+        "https://huggingface.co/datasets/a/b",
+        "https://huggingface.co/spaces/a/b",
+        "https://huggingface.co/models",
+        "https://huggingface.co/",
+        "huggingface.co",
+        # Three segments are only fine as an HF URL path
+        "a/b/c",
+        # Traversal and hidden or option-like segments
+        "../b",
+        "a/..",
+        "a/b..c",
+        "https://huggingface.co/../etc",
+        "https://huggingface.co/a/..",
+        "-a/b",
+        "a/-b",
+        ".a/b",
+        "a/.b",
+        "https://huggingface.co/-rf/x",
+        # Other junk
+        "   ",
+        "/",
+        "a/",
+        "/b",
+        "a/b c",
+        "a/b%2F..",
+        "a\\b",
+        "évil/repo",
+        "https://evil.example/huggingface.co/a/b",
+        "https://huggingface.co.evil.example/a/b",
+        "https://huggingface.co@evil.example/a/b",
+        None,
+        123,
+        "a" * 97 + "/b",
+        "x/" + "a" * 600,
+    ],
+)
+def test_turns_down_anything_else(text):
+    assert parse_model_input(text) is None
+
+
+# --- catalog matching ---------------------------------------------------------
+
+
+ROWS = [
+    {
+        "id": "official-8b",
+        "hf_model_id": "meta-llama/Llama-3.1-8B-Instruct",
+        "source": "inference_server",
+    },
+    {
+        "id": "official-70b",
+        "hf_model_id": "meta-llama/Llama-3.3-70B-Instruct",
+        "source": "inference_server",
+    },
+    {
+        "id": "community-8b",
+        "hf_model_id": "Meta-Llama/llama-3.1-8b-instruct",
+        "source": "community",
+    },
+    {"id": "no-repo", "hf_model_id": None},
+    {"id": "missing-key"},
+]
+
+
+def test_matches_catalog_case_insensitively_across_official_and_community():
+    found = match_catalog("META-LLAMA/llama-3.1-8B-instruct", ROWS)
+    assert [r["id"] for r in found] == ["official-8b", "community-8b"]
+
+
+def test_no_match_for_an_unknown_repo():
+    assert match_catalog("someone/else", ROWS) == []
+
+
+def test_match_needs_the_whole_id():
+    assert match_catalog("meta-llama/Llama-3.1-8B", ROWS) == []
+
+
+# --- Hugging Face facts (mocked HTTP) -----------------------------------------
+
+
+class _Resp:
+    def __init__(self, status=200, body=None, headers=None):
+        self.status_code = status
+        self._raw = json.dumps(body).encode() if body is not None else b""
+        self.headers = headers or {}
+        self.is_redirect = (
+            status in (301, 302, 303, 307, 308) and "Location" in self.headers
+        )
+
+    def iter_content(self, size):
+        for i in range(0, len(self._raw), size):
+            yield self._raw[i : i + size]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+META = {
+    "id": "owner/model",
+    "gated": False,
+    "pipeline_tag": "text-generation",
+    "cardData": {"license": "apache-2.0"},
+    "siblings": [
+        {"rfilename": "config.json", "size": 1000},
+        {"rfilename": "model.safetensors", "size": 2_000_000},
+        {"rfilename": "README.md"},
+        {"rfilename": "weird", "size": "12"},
+        {"rfilename": "flag", "size": True},
+    ],
+}
+
+
+def _facts(responses, token=None, access_status="granted"):
+    get = MagicMock(side_effect=responses)
+    probe = MagicMock(return_value=[{"repo": "owner/model", "status": access_status}])
+    with (
+        patch.object(hf_lookup.requests, "get", get),
+        patch.object(hf_lookup, "check_hf_repos", probe),
+    ):
+        return fetch_hf_facts("owner/model", token), get, probe
+
+
+def test_an_open_repo_is_described():
+    facts, get, probe = _facts([_Resp(200, META)])
+    assert facts["exists"] is True
+    assert facts["gated"] is False
+    assert facts["has_access"] is True
+    assert facts["size_bytes"] == 2_001_000
+    assert facts["pipeline_tag"] == "text-generation"
+    assert facts["license"] == "apache-2.0"
+    assert facts["error"] is None
+    url = get.call_args.args[0]
+    assert url.endswith("/api/models/owner/model?blobs=true")
+    assert get.call_args.kwargs["timeout"] > 0
+    probe.assert_not_called()
+
+
+def test_license_falls_back_to_tags():
+    meta = {**META, "cardData": None, "tags": ["text", "license:mit"]}
+    facts, _, _ = _facts([_Resp(200, meta)])
+    assert facts["license"] == "mit"
+
+
+def test_a_gated_repo_uses_the_existing_access_check():
+    meta = {**META, "gated": "manual"}
+    facts, _, probe = _facts(
+        [_Resp(200, meta)], token=FAKE_TOKEN, access_status="denied"
+    )
+    assert facts["gated"] is True
+    assert facts["has_access"] is False
+    assert facts["access_status"] == "denied"
+    probe.assert_called_once_with(FAKE_TOKEN, ["owner/model"])
+
+
+def test_a_gated_repo_the_token_can_read():
+    meta = {**META, "gated": "auto"}
+    facts, _, _ = _facts([_Resp(200, meta)], token=FAKE_TOKEN, access_status="granted")
+    assert facts["gated"] is True
+    assert facts["has_access"] is True
+
+
+def test_a_gated_repo_without_a_token():
+    meta = {**META, "gated": "manual"}
+    facts, _, probe = _facts([_Resp(200, meta)], access_status="no_token")
+    assert facts["has_access"] is False
+    assert facts["access_status"] == "no_token"
+    probe.assert_called_once_with("", ["owner/model"])
+
+
+@pytest.mark.parametrize("code", [401, 404])
+def test_a_missing_repo_does_not_exist(code):
+    facts, _, _ = _facts([_Resp(code)])
+    assert facts["exists"] is False
+    assert facts["error"] is None
+
+
+def test_a_timeout_is_an_error_not_an_exception():
+    facts, _, _ = _facts(requests.Timeout("slow"))
+    assert facts["exists"] is None
+    assert "in time" in facts["error"]
+
+
+def test_a_connection_failure_is_an_error():
+    facts, _, _ = _facts(requests.ConnectionError("down"))
+    assert facts["error"]
+
+
+def test_an_unexpected_status_is_an_error():
+    facts, _, _ = _facts([_Resp(500)])
+    assert facts["exists"] is None
+    assert "500" in facts["error"]
+
+
+def test_an_oversized_answer_is_refused(monkeypatch):
+    monkeypatch.setattr(hf_lookup, "MAX_RESPONSE_BYTES", 100)
+    facts, _, _ = _facts([_Resp(200, META)])
+    assert facts["exists"] is None
+    assert facts["error"]
+
+
+def test_same_host_redirect_is_followed():
+    base = hf_lookup.HF_ENDPOINT
+    facts, get, _ = _facts(
+        [
+            _Resp(307, headers={"Location": "/api/models/owner/renamed?blobs=true"}),
+            _Resp(200, META),
+        ],
+        token=FAKE_TOKEN,
+    )
+    assert facts["exists"] is True
+    assert (
+        get.call_args_list[1].args[0] == f"{base}/api/models/owner/renamed?blobs=true"
+    )
+    for call in get.call_args_list:
+        assert call.kwargs["allow_redirects"] is False
+
+
+def test_cross_host_redirect_is_not_followed():
+    facts, get, _ = _facts(
+        [_Resp(302, headers={"Location": "https://evil.example/x"})],
+        token=FAKE_TOKEN,
+    )
+    assert get.call_count == 1
+    assert facts["exists"] is None
+    assert facts["error"]
+
+
+def test_token_is_sent_as_bearer_but_never_returned():
+    facts, get, _ = _facts([_Resp(200, {**META, "gated": "manual"})], token=FAKE_TOKEN)
+    assert get.call_args.kwargs["headers"]["Authorization"] == f"Bearer {FAKE_TOKEN}"
+    assert FAKE_TOKEN not in json.dumps(facts)
+
+
+def test_no_auth_header_without_a_token():
+    _, get, _ = _facts([_Resp(200, META)])
+    assert "Authorization" not in get.call_args.kwargs["headers"]
+
+
+# --- caching ------------------------------------------------------------------
+
+
+def test_answers_are_cached_per_repo_and_token():
+    fetch = MagicMock(return_value={"exists": True, "error": None})
+    with patch.object(hf_lookup, "fetch_hf_facts", fetch):
+        cached_hf_facts("Owner/Model", FAKE_TOKEN)
+        cached_hf_facts("owner/model", FAKE_TOKEN)
+        assert fetch.call_count == 1
+        cached_hf_facts("owner/model", None)
+        assert fetch.call_count == 2
+
+
+def test_errors_are_not_cached():
+    fetch = MagicMock(return_value={"exists": None, "error": "down"})
+    with patch.object(hf_lookup, "fetch_hf_facts", fetch):
+        cached_hf_facts("owner/model", None)
+        cached_hf_facts("owner/model", None)
+    assert fetch.call_count == 2
+
+
+def test_cache_is_bounded(monkeypatch):
+    monkeypatch.setattr(hf_lookup, "CACHE_MAX_ENTRIES", 3)
+    fetch = MagicMock(return_value={"exists": True, "error": None})
+    with patch.object(hf_lookup, "fetch_hf_facts", fetch):
+        for i in range(10):
+            cached_hf_facts(f"owner/m{i}", None)
+    assert len(hf_lookup._cache) <= 3
+
+
+def test_cache_never_holds_the_token():
+    fetch = MagicMock(return_value={"exists": True, "error": None})
+    with patch.object(hf_lookup, "fetch_hf_facts", fetch):
+        cached_hf_facts("owner/model", FAKE_TOKEN)
+    assert FAKE_TOKEN not in repr(hf_lookup._cache)
+
+
+# --- the endpoint's answer ----------------------------------------------------
+
+
+FACTS = {"exists": True, "gated": True, "has_access": False, "error": None}
+
+
+def test_lookup_rejects_bad_input_with_a_json_error():
+    rows = MagicMock()
+    code, body = hf_lookup.lookup("../../etc/passwd", rows, FAKE_TOKEN)
+    assert code == 400
+    assert body["error"]
+    rows.assert_not_called()
+
+
+def test_lookup_returns_matches_and_facts_without_the_token():
+    with patch.object(hf_lookup, "cached_hf_facts", return_value=dict(FACTS)) as facts:
+        code, body = hf_lookup.lookup(
+            "https://huggingface.co/meta-llama/llama-3.1-8b-instruct/tree/main",
+            lambda: ROWS,
+            FAKE_TOKEN,
+        )
+    assert code == 200
+    assert body["repo"] == "meta-llama/llama-3.1-8b-instruct"
+    assert body["hf_url"] == "https://huggingface.co/meta-llama/llama-3.1-8b-instruct"
+    assert [m["id"] for m in body["matches"]] == ["official-8b", "community-8b"]
+    assert body["catalog_error"] is None
+    assert body["hf"] == FACTS
+    facts.assert_called_once_with("meta-llama/llama-3.1-8b-instruct", FAKE_TOKEN)
+    assert FAKE_TOKEN not in json.dumps(body)
+
+
+def test_lookup_survives_a_catalog_failure():
+    def broken():
+        raise RuntimeError("tt-smi missing")
+
+    with patch.object(hf_lookup, "cached_hf_facts", return_value=dict(FACTS)):
+        code, body = hf_lookup.lookup("owner/model", broken, None)
+    assert code == 200
+    assert body["matches"] == []
+    assert body["catalog_error"]
+
+
+def test_lookup_end_to_end_never_returns_the_token():
+    meta = {**META, "gated": "manual"}
+    probe = [{"repo": "owner/model", "status": "denied", "http_status": 403}]
+    with (
+        patch.object(
+            hf_lookup.requests, "get", MagicMock(return_value=_Resp(200, meta))
+        ),
+        patch.object(hf_lookup, "check_hf_repos", MagicMock(return_value=probe)),
+    ):
+        code, body = hf_lookup.lookup("hf.co/owner/model", lambda: ROWS, FAKE_TOKEN)
+    assert code == 200
+    assert body["hf"]["has_access"] is False
+    assert FAKE_TOKEN not in json.dumps(body)
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        (None, "https://huggingface.co"),
+        ("", "https://huggingface.co"),
+        ("https://hf-mirror.example/", "https://hf-mirror.example"),
+        ("ftp://hf-mirror.example", "https://huggingface.co"),
+    ],
+)
+def test_hf_endpoint_honors_the_env_var(monkeypatch, value, expected):
+    from api import hf_access
+
+    if value is None:
+        monkeypatch.delenv("HF_ENDPOINT", raising=False)
+    else:
+        monkeypatch.setenv("HF_ENDPOINT", value)
+    assert hf_access._hf_endpoint() == expected

@@ -349,6 +349,12 @@ _BOARD_TO_DEVICE_CONFIGS = {
 
 class ContainersView(APIView):
     def get(self, request, *args, **kwargs):
+        return Response(self.catalog_rows(), status=status.HTTP_200_OK)
+
+    @staticmethod
+    def catalog_rows():
+        """Every deployable model (catalog and verified community bundles) with
+        its compatibility for this board."""
         # Detect current board type using tt-smi command
         current_board = detect_board_type()
         logger.info(f"Detected board type: {current_board}")
@@ -408,7 +414,27 @@ class ContainersView(APIView):
             })
 
         data.extend(_community_model_entries(current_board))
-        return Response(data, status=status.HTTP_200_OK)
+        return data
+
+
+class HfLookupView(APIView):
+    """What TT-Studio can do with a pasted Hugging Face link.
+
+    ``GET ?repo=<link or owner/name>`` returns the catalog models built from that
+    repo, with their compatibility for this board, and what the Hub says about it.
+    The saved HF token is used server-side only and never returned.
+    """
+
+    def get(self, request, *args, **kwargs):
+        from docker_control import hf_lookup
+        from shared_config.user_config import get_hf_token
+
+        code, body = hf_lookup.lookup(
+            request.query_params.get("repo", ""),
+            ContainersView.catalog_rows,
+            get_hf_token(),
+        )
+        return Response(body, status=code)
 
 
 def _community_model_entries(current_board):

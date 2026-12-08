@@ -7,8 +7,21 @@ Ports the CLI check from run.py into the backend so the UI can render
 per-model status in the Welcome flow and Settings dialog.
 """
 
+import os
+
 import requests
 from typing import List, Dict, Optional
+
+
+def _hf_endpoint() -> str:
+    """Hugging Face base URL, honoring ``HF_ENDPOINT`` as huggingface_hub does."""
+    value = (os.environ.get("HF_ENDPOINT") or "").strip().rstrip("/")
+    if value.startswith(("https://", "http://")):
+        return value
+    return "https://huggingface.co"
+
+
+HF_ENDPOINT = _hf_endpoint()
 
 
 # Only repos that are actually gated on Hugging Face belong here (Qwen and Wan
@@ -22,7 +35,7 @@ HF_GATED_MODELS = [
 
 
 def _check_repo(token: str, repo_id: str, filename: str = "config.json") -> Optional[int]:
-    url = f"https://huggingface.co/{repo_id}/resolve/main/{filename}"
+    url = f"{HF_ENDPOINT}/{repo_id}/resolve/main/{filename}"
     headers = {"User-Agent": "tt-studio"}
     if token:
         headers["Authorization"] = f"Bearer {token}"

@@ -30,10 +30,12 @@ from .views import (
     RegisterExternalModelView,
     AvailableDevicesView,
     DetectModelFromLogsView,
+    HfLookupView,
 )
 
 urlpatterns = [
     path("get_containers/", views.ContainersView.as_view()),
+    path("hf-lookup/", views.HfLookupView.as_view(), name="hf-lookup"),
     path("deploy/", views.DeployView.as_view()),
     path("deploy/progress/<str:job_id>/", views.DeploymentProgressView.as_view(), name="deployment-progress"),
     path("deploy/logs/<str:job_id>/", views.DeploymentLogsView.as_view(), name="deployment-logs"),
