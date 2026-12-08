@@ -432,9 +432,16 @@ def check(deploy_id: Optional[str]) -> dict:
         "context": None,
         "search": None,
     }
-    deploy = (
-        _deployment(deploy_id) if deploy_id and _DEPLOY_ID_RE.match(deploy_id) else None
-    )
+    try:
+        deploy = (
+            _deployment(deploy_id)
+            if deploy_id and _DEPLOY_ID_RE.match(deploy_id)
+            else None
+        )
+    except Exception as exc:  # noqa: BLE001 - e.g. docker-control unreachable
+        logger.warning(f"Deep research couldn't read the deployed models: {exc}")
+        out["why"] = "Couldn't check the deployed models right now. Try again in a moment."
+        return out
     if not deploy:
         out["why"] = (
             "Deep research runs on a deployed chat model. Deploy one, then try again."

@@ -694,3 +694,14 @@ def test_unsaved_final_state_is_kept_in_memory(volume, monkeypatch):
         assert research.load_job(job["id"])["state"] == "failed"
     finally:
         research._unsaved.clear()
+
+
+def test_check_reports_an_unreachable_deploy_cache_instead_of_raising(monkeypatch):
+    def boom(_deploy_id):
+        raise ConnectionError("docker-control unreachable")
+
+    monkeypatch.setattr(research, "_deployment", boom)
+    out = research.check("abc123")
+    assert out["ok"] is False
+    assert out["level"] == "block"
+    assert "Try again" in out["why"]
