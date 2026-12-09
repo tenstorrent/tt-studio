@@ -450,9 +450,29 @@ class HfLookupView(View):
 
         token = await asyncio.to_thread(get_hf_token)
         code, body = await hf_lookup.lookup(
-            request.GET.get("repo", ""), ContainersView.catalog_rows, token
+            request.GET.get("repo", ""),
+            ContainersView.catalog_rows,
+            token,
+            fits=_hardware_labels_fit,
         )
         return JsonResponse(body, status=code)
+
+
+def _hardware_labels_fit(labels, current_board):
+    """Whether any of ``labels`` (tt-cli / tt-model-manager hardware names such as
+    ``p300x2``) fits this board: True if one does, False if every label is known and
+    none does, None when that can't be told."""
+    from shared_config.community_model_config import devices_for_hardware
+
+    fits = [
+        _community_fit(devices_for_hardware(label), None, current_board, None)
+        for label in labels
+    ]
+    if any(fit is True for fit in fits):
+        return True
+    if fits and all(fit is False for fit in fits):
+        return False
+    return None
 
 
 def _community_model_entries(current_board):

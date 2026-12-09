@@ -24,6 +24,17 @@ from docker_control.hf_lookup import (
 )
 
 FAKE_TOKEN = "hf_fake_token_for_tests_only"
+_REAL_FETCH_BUNDLES = hf_lookup.fetch_community_bundles
+_REAL_FETCH_TT_CLI = hf_lookup.fetch_tt_cli_matches
+
+
+@pytest.fixture(autouse=True)
+def _no_other_sources(monkeypatch):
+    """No tt-cli and no community bundles unless a test sets them up."""
+    monkeypatch.setattr(hf_lookup, "fetch_community_bundles", lambda repo, token: ([], None))
+    monkeypatch.setattr(
+        hf_lookup, "fetch_tt_cli_matches", lambda repo: {"available": False, "models": []}
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -536,3 +547,151 @@ def test_probe_gives_up_after_too_many_redirects():
 def test_probe_passes_through_a_denial():
     code, _ = _probe([_Resp(403)])
     assert code == 403
+
+
+# --- other ways to run it: tt-cli and tt-model-manager bundles -----------------
+
+QWEN4 = "Qwen/Qwen4-35B-A3B"
+
+
+def _hub_list(by_query):
+    """A requests.get stand-in answering the Hub's model search by query string."""
+    calls = []
+
+    def get(url, **_):
+        calls.append(url)
+        for needle, body in by_query.items():
+            if needle in url:
+                return _Resp(200, body)
+        return _Resp(200, [])
+
+    return get, calls
+
+
+def test_community_bundles_linked_first_then_named_like_it():
+    get, calls = _hub_list(
+        {
+            "base_model%3AQwen%2FQwen4-35B-A3B": [
+                {"id": "tt-hous/qwen4-35b-a3b-p150-regen", "tags": ["p150", "thin", "x"]},
+                {"id": "moconnor/qwen4-35b-a3b-qb2-regen", "tags": ["p300x2"]},
+            ],
+            "search=Qwen4-35B-A3B": [
+                {"id": "moconnor/qwen4-35b-a3b-qb2-regen", "tags": ["p300x2"]},
+                {"id": "sunandbean/qwen4-35b-a3b-p100a", "tags": ["p100a", "ttnn"]},
+                {"id": "../bad", "tags": []},
+            ],
+        }
+    )
+    with patch.object(hf_lookup.requests, "get", get):
+        rows, error = _REAL_FETCH_BUNDLES(QWEN4, FAKE_TOKEN)
+    assert error is None
+    assert [(r["repo"], r["linked"], r["boards"]) for r in rows] == [
+        ("tt-hous/qwen4-35b-a3b-p150-regen", True, ["p150"]),
+        ("moconnor/qwen4-35b-a3b-qb2-regen", True, ["p300x2"]),
+        ("sunandbean/qwen4-35b-a3b-p100a", False, ["p100a"]),
+    ]
+    assert rows[0]["url"] == "https://huggingface.co/tt-hous/qwen4-35b-a3b-p150-regen"
+    assert all("filter=tt-model-catalog" in url for url in calls)
+
+
+def test_community_bundles_report_a_hub_failure():
+    def get(url, **_):
+        raise requests.ConnectionError("offline")
+
+    with patch.object(hf_lookup.requests, "get", get):
+        rows, error = _REAL_FETCH_BUNDLES(QWEN4, None)
+    assert rows == []
+    assert error
+
+
+def test_tt_cli_matches_degrade_to_unavailable():
+    def get(*_, **__):
+        raise requests.ConnectionError("inference-api down")
+
+    with patch.object(hf_lookup.requests, "get", get):
+        assert _REAL_FETCH_TT_CLI(QWEN4) == {"available": False, "models": []}
+
+
+def test_tt_cli_matches_read_inference_api():
+    resp = MagicMock(status_code=200)
+    resp.json.return_value = {"available": True, "models": [{"name": "X"}, "junk"]}
+    with patch.object(hf_lookup.requests, "get", MagicMock(return_value=resp)) as get:
+        assert _REAL_FETCH_TT_CLI(QWEN4) == {"available": True, "models": [{"name": "X"}]}
+    assert get.call_args.kwargs["params"] == {"repo": QWEN4}
+    assert get.call_args.args[0].endswith("/tt-cli/catalog")
+
+
+def _bundles(*rows):
+    return lambda repo, token: (list(rows), None)
+
+
+BUNDLE = {
+    "repo": "moconnor/qwen4-35b-a3b-qb2-regen",
+    "url": "https://huggingface.co/moconnor/qwen4-35b-a3b-qb2-regen",
+    "boards": ["p300x2"],
+    "linked": True,
+}
+
+
+def test_lookup_lists_unverified_bundles_with_how_to_serve_them(monkeypatch):
+    monkeypatch.setattr(hf_lookup, "fetch_community_bundles", _bundles(BUNDLE))
+    monkeypatch.setattr(hf_lookup, "_is_verified", lambda repo: False)
+    rows = [{"id": "x", "hf_model_id": "a/b", "current_board": "P300x2"}]
+    with patch.object(hf_lookup, "cached_hf_facts", return_value=dict(FACTS)):
+        code, body = _lookup(
+            QWEN4, lambda: rows, None, fits=lambda boards, board: board == "P300x2"
+        )
+    assert code == 200
+    assert body["matches"] == []
+    (bundle,) = body["elsewhere"]["community"]
+    assert bundle["repo"] == BUNDLE["repo"]
+    assert bundle["verified"] is False
+    assert bundle["fits"] is True
+    assert bundle["serve_command"] == "tt serve moconnor/qwen4-35b-a3b-qb2-regen"
+
+
+def test_lookup_turns_a_bundle_studio_offers_into_a_deploy_match(monkeypatch):
+    monkeypatch.setattr(hf_lookup, "fetch_community_bundles", _bundles(BUNDLE))
+    offered = {
+        "id": "id_community-moconnor/qwen4-35b-a3b-qb2-regen@p300x2",
+        "hf_model_id": "moconnor/Qwen4-35B-A3B-QB2-ttq",
+        "source": "community",
+    }
+    with patch.object(hf_lookup, "cached_hf_facts", return_value=dict(FACTS)):
+        _, body = _lookup(QWEN4, lambda: [offered], None)
+    assert [m["id"] for m in body["matches"]] == [offered["id"]]
+    assert body["elsewhere"]["community"] == []
+
+
+def test_lookup_lists_tt_cli_models_only_when_studio_lacks_the_model(monkeypatch):
+    cli = {
+        "available": True,
+        "models": [{"name": "Qwen4-35B-A3B", "boards": ["p300x2"], "status": "FUNCTIONAL"}],
+    }
+    monkeypatch.setattr(hf_lookup, "fetch_tt_cli_matches", lambda repo: cli)
+    with patch.object(hf_lookup, "cached_hf_facts", return_value=dict(FACTS)):
+        _, body = _lookup(QWEN4, lambda: [], None)
+        assert body["elsewhere"]["tt_cli_available"] is True
+        (model,) = body["elsewhere"]["tt_cli"]
+        assert model["serve_command"] == "tt serve Qwen4-35B-A3B"
+        assert model["fits"] is None  # no board known, no fit judge
+
+        studio = [{"id": "q", "hf_model_id": QWEN4, "source": "inference_server"}]
+        _, body = _lookup(QWEN4, lambda: studio, None)
+    assert [m["id"] for m in body["matches"]] == ["q"]
+    assert body["elsewhere"]["tt_cli"] == []
+
+
+def test_lookup_survives_a_broken_fit_judge(monkeypatch):
+    monkeypatch.setattr(hf_lookup, "fetch_community_bundles", _bundles(BUNDLE))
+    monkeypatch.setattr(hf_lookup, "_is_verified", lambda repo: True)
+
+    def boom(boards, board):
+        raise RuntimeError("no board map")
+
+    rows = [{"id": "x", "hf_model_id": "a/b", "current_board": "P150"}]
+    with patch.object(hf_lookup, "cached_hf_facts", return_value=dict(FACTS)):
+        code, body = _lookup(QWEN4, lambda: rows, None, fits=boom)
+    assert code == 200
+    assert body["elsewhere"]["community"][0]["fits"] is None
+    assert body["elsewhere"]["community"][0]["verified"] is True

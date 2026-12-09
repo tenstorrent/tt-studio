@@ -20,6 +20,42 @@ export interface HfRepoFacts {
   error: string | null;
 }
 
+/** A model in tt-cli's released catalog, which may be newer than TT-Studio's */
+export interface TtCliModel {
+  name: string;
+  /** tt-cli device configs that can serve it, e.g. `p300x2` */
+  boards: string[];
+  /** `COMPLETE`, `FUNCTIONAL` or `EXPERIMENTAL`; null when unknown */
+  status: string | null;
+  /** Whether it fits this board; null when that can't be told */
+  fits: boolean | null;
+  serve_command: string;
+}
+
+/** A tt-model-manager bundle on the Hugging Face Hub */
+export interface CommunityBundle {
+  repo: string;
+  url: string;
+  /** Boards its Hub tags name; empty when none do */
+  boards: string[];
+  /** Its model card names the looked-up repo as its base model */
+  linked: boolean;
+  /** In Tenstorrent's verified community catalog */
+  verified: boolean;
+  fits: boolean | null;
+  serve_command: string;
+}
+
+/** Other ways to run the model on Tenstorrent hardware, outside TT-Studio */
+export interface HfLookupElsewhere {
+  /** Whether tt-cli is installed on the host */
+  tt_cli_available: boolean;
+  tt_cli: TtCliModel[];
+  community: CommunityBundle[];
+  /** Why the Hub couldn't be searched for community builds */
+  community_error: string | null;
+}
+
 export interface HfLookup {
   repo: string;
   hf_url: string;
@@ -27,6 +63,8 @@ export interface HfLookup {
   matches: CatalogModel[];
   catalog_error: string | null;
   hf: HfRepoFacts;
+  /** Missing from a backend that predates it */
+  elsewhere?: HfLookupElsewhere;
 }
 
 async function fetchHfLookup(repo: string) {
@@ -46,7 +84,12 @@ export function useHfLookup(repo: string | null) {
     // again at once (the backend doesn't cache those either)
     staleTime: (query) => {
       const data = query.state.data;
-      return data && !data.hf.error && !data.catalog_error ? 5 * 60_000 : 0;
+      return data &&
+        !data.hf.error &&
+        !data.catalog_error &&
+        !data.elsewhere?.community_error
+        ? 5 * 60_000
+        : 0;
     },
     retry: false,
   });

@@ -27,6 +27,7 @@ import shlex
 import urllib.request
 import urllib.error
 from community import cancel_serve, create_community_router
+import tt_cli_catalog
 
 # Force a sane umask so files run.py writes for read-only container bind mounts
 # (e.g. the runtime model spec JSON) stay world-readable. See tenstorrent/tt-studio#1342.
@@ -3585,6 +3586,18 @@ async def resolve_image(model: str, device: str, impl: Optional[str] = None):
         return {"status": "success", "model": model, "device": device, "docker_image": model_spec.docker_image}
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Could not resolve image for model={model}, device={device}: {e}")
+
+
+@app.get("/tt-cli/catalog")
+async def tt_cli_catalog_matches(repo: str):
+    """Models in tt-cli's released catalog built from Hugging Face ``repo``.
+
+    ``available`` is false when tt-cli isn't installed (or isn't usable) on this host.
+    """
+    try:
+        return await asyncio.to_thread(tt_cli_catalog.lookup, repo)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.get("/merged_checkpoints")
