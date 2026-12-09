@@ -8,12 +8,11 @@ import {
   TabsRoot,
   TabTrigger,
 } from "@tenstorrent/vesper/tabs";
-import { Bug, Grid, Lock, Server, Shield } from "@tenstorrent/vesper/icons";
+import { Bug, Lock, Server, Shield } from "@tenstorrent/vesper/icons";
 import { Keys } from "./components/keys";
 import { ApiKeys } from "./components/api-keys";
 import { BugReport } from "./components/bug-report";
 import { ServingBackend } from "./components/serving-backend";
-import { Plugins } from "./components/plugins";
 
 const TAB_ITEMS: {
   label: string;
@@ -44,12 +43,6 @@ const TAB_ITEMS: {
     value: "serving-backend",
     icon: <Server />,
     content: <ServingBackend />,
-  },
-  {
-    label: "Plugins",
-    value: "plugins",
-    icon: <Grid />,
-    content: <Plugins />,
   },
 ];
 

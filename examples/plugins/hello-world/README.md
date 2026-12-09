@@ -13,7 +13,7 @@ and renders it inside its own layout at `/plugins/hello-world`.
 The page shows:
 
 - the plugin's info and the current theme (`usePlugin`, `useTheme`)
-- its settings (`usePluginSettings`); edit them under **Settings → Plugins**
+- its settings (`usePluginSettings`); edit them on the **Plugins** page
 - deployed chat models, with the standard model picker (`useDeployedModels("chat")`, `ModelToolbar`)
 - a call to its own backend route (`pluginFetch("hello/")`)
 - a call to its `echo` service (`serviceFetch("echo", "/")`)

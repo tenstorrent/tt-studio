@@ -309,7 +309,7 @@ description = "Why the plugin needs it"
 
 ## Plugin management UI and marketplace
 
-A core **Plugins** page (`/plugins`, in the sidebar) replaces the Settings tab, which now points to it.
+A core **Plugins** page (`/plugins`, in the sidebar) replaces the Settings tab; Settings no longer has a Plugins tab.
 
 - **Installed:** every installed plugin, enabled or not, with its status: Enabled, Disabled, Error, or "Changed since
   enabled" when `plugin.toml` changed after consent. Each opens a detail view with pages, services, model

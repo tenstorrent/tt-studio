@@ -134,7 +134,7 @@ export default function HelloWorldPage({ plugin }: PluginPageProps) {
             )}
           </pre>
         )}
-        <span style={muted}>Edit these under Settings → Plugins.</span>
+        <span style={muted}>Edit these on the Plugins page.</span>
       </Section>
 
       <Section title="Deployed chat models">

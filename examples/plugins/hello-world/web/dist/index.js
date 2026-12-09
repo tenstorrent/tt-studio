@@ -86,7 +86,7 @@ function F({ plugin: t }) {
             null,
             2
           ) }),
-          /* @__PURE__ */ e("span", { style: i, children: "Edit these under Settings → Plugins." })
+          /* @__PURE__ */ e("span", { style: i, children: "Edit these on the Plugins page." })
         ] }),
         /* @__PURE__ */ n(c, { title: "Deployed chat models", children: [
           /* @__PURE__ */ e(
