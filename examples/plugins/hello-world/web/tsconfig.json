@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "baseUrl": ".",
+    "paths": {
+      "@tt-studio/plugin-sdk": ["../../../../app/frontend/packages/plugin-sdk/index.d.ts"]
+    }
+  },
+  "include": ["src"]
+}

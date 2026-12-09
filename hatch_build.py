@@ -30,6 +30,8 @@ BUNDLE_PATHS = (
     "docker-control-service",
     "ci/deploy_healthcheck.py",
     ".env.default",
+    # Example plugins, so `tt-studio plugin add examples/plugins/<name>` works from pip.
+    "examples/plugins",
 )
 # Where the tree lands inside the wheel; tt_setup/install_mode.py reads it back.
 WHEEL_BUNDLE_PREFIX = "tt_setup/_bundle"

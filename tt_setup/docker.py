@@ -414,6 +414,9 @@ def build_docker_compose_command(
         list: Docker Compose command with appropriate files
     """
     prepare_container_user()
+    # Compose bind-mounts <root>/plugins; create it first or Docker makes it root-owned.
+    from tt_setup.plugins import ensure_plugins_dir
+    ensure_plugins_dir()
     compose_files = ["docker", "compose"]
     # The canonical env file now lives at the repo root, so point compose at it
     # explicitly. --env-file only changes variable resolution; the compose project

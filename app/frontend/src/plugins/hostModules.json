@@ -1,0 +1,28 @@
+{
+  "hostApiVersion": "1.0.0",
+  "sharedModules": {
+    "react": "/host/react.js",
+    "react/jsx-runtime": "/host/jsx-runtime.js",
+    "react-dom": "/host/react-dom.js",
+    "react-dom/client": "/host/react-dom-client.js",
+    "react-router-dom": "/host/react-router-dom.js",
+    "@tt-studio/plugin-sdk": "/host/plugin-sdk.js"
+  },
+  "sdkExports": [
+    "HOST_API_VERSION",
+    "usePlugin",
+    "useDeployedModels",
+    "usePluginSettings",
+    "useTheme",
+    "ModelToolbar",
+    "toast",
+    "proxyFetch",
+    "pluginFetch",
+    "serviceFetch",
+    "proxyUrl",
+    "pluginUrl",
+    "serviceUrl",
+    "assetUrl",
+    "useStyles"
+  ]
+}

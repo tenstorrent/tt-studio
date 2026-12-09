@@ -1,0 +1,12 @@
+{
+  "name": "tt-studio-plugin-hello-world-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build"
+  },
+  "devDependencies": {
+    "vite": "^6.3.5"
+  }
+}

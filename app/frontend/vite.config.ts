@@ -10,6 +10,7 @@ import { viteStaticCopy } from "vite-plugin-static-copy";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ThemePersistenceScript } from "@tenstorrent/vesper/theme-switcher";
+import { pluginHost } from "./plugin-host.vite";
 
 // Vesper's <ThemePersistenceScript /> is an inline script meant for
 // server-rendered HTML: it applies the saved theme before first paint and
@@ -37,6 +38,7 @@ const VITE_BACKEND_PROXY_MAPPING: { [key: string]: string } = {
   "training-api": "training",
   "settings-api": "settings",
   "workflows-api": "workflows",
+  "plugins-api": "plugins",
 };
 
 const proxyConfig: Record<string, string | ProxyOptions> = Object.fromEntries(
@@ -155,6 +157,8 @@ export default defineConfig({
     react(),
     tailwindcss(),
     vesperThemePersistence(),
+    // shim modules + import map that let plugin pages share the host's React
+    pluginHost(),
     // Serve Silero VAD assets (ONNX model, audio worklet, ort wasms) from
     // the dev/build root so MicVAD's default fetch paths resolve. stripBase:true
     // flattens the src node_modules/.../dist/ tree to flat filenames at "/".

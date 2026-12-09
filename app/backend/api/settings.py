@@ -75,7 +75,14 @@ INSTALLED_APPS = [
     "channels",
     "wakeword_control",
     "training_control",
+    "plugins.apps.PluginsConfig",
 ]
+
+# Enabled plugins' Django apps (see plugins/django_integration.py). A plugin that
+# fails to import is skipped and reported, never fatal.
+from plugins.django_integration import plugin_installed_apps  # noqa: E402
+
+INSTALLED_APPS += plugin_installed_apps()
 
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",

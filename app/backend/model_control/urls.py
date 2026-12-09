@@ -7,8 +7,12 @@ from django.urls import path
 from . import views
 from .pipeline_views import VoicePipelineView
 from . import research_views
+from .deploy_proxy import deployment_proxy_view
 
 urlpatterns = [
+    # Generic passthrough to a running deployment (any method, streamed).
+    path("proxy/<str:deploy_id>/", deployment_proxy_view),
+    path("proxy/<str:deploy_id>/<path:path>", deployment_proxy_view),
     path("inference/", views.InferenceView.as_view()),
     path("agent/", views.AgentView.as_view()),
     path("agent/status/", views.AgentStatusView.as_view()),
