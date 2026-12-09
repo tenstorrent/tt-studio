@@ -43,30 +43,30 @@ import { Navigate } from "react-router-dom";
 import HardwarePage from "@/src/vesper/pages/hardware";
 import SettingsPage from "@/src/vesper/pages/settings";
 import DeploymentsPage from "@/src/vesper/pages/deployments";
-import RegisterModelPage from "../pages/RegisterModelPage";
+import RegisterModelPage from "@/src/vesper/pages/register-model";
 import ChatPage from "@/src/vesper/pages/chat";
 import KnowledgeBasePage from "@/src/vesper/pages/knowledge-base";
-import LogsPage from "../pages/LogsPage";
-import ObjectDetectionPage from "../pages/ObjectDetectionPage";
-import FaceRecognitionPage from "../pages/FaceRecognitionPage";
+import LogsPage from "@/src/vesper/pages/logs";
+import ObjectDetectionPage from "@/src/vesper/pages/object-detection";
+import FaceRecognitionPage from "@/src/vesper/pages/face-recognition";
 import DeployedHomePage from "../pages/DeployedHomePage";
 import NotFoundPage from "@/src/vesper/pages/not-found";
 import RagAdminPage from "../pages/RagAdminPage";
-import ImageGenPage from "../pages/ImageGenPage";
+import ImageGenPage from "@/src/vesper/pages/image-generation";
 import VoiceAgentPage from "@/src/vesper/pages/voice-agent";
 import SpeechToTextPage from "@/src/vesper/pages/speech-to-text";
 import OcrPage from "../pages/OcrPage";
 import ApiPage from "@/src/vesper/pages/api";
 import DeploymentHistoryPage from "@/src/vesper/pages/deployment-history";
 import TextToSpeechPage from "@/src/vesper/pages/text-to-speech";
-import EmbeddingPage from "../pages/EmbeddingPage";
+import EmbeddingPage from "@/src/vesper/pages/embedding";
 import WelcomePage from "@/src/vesper/pages/welcome";
 import WorkflowsPage from "../pages/WorkflowsPage";
 import CanvasPage from "../pages/CanvasPage";
-import VideoGenPage from "../pages/VideoGenPage";
-import TrainingPage from "../pages/TrainingPage";
-import TrainingJobDetailPage from "../pages/TrainingJobDetailPage";
-import AppsPage from "../pages/AppsPage";
+import VideoGenPage from "@/src/vesper/pages/video-generation";
+import FineTuningPage from "@/src/vesper/pages/fine-tuning";
+import FineTuningJobPage from "@/src/vesper/pages/fine-tuning-job";
+import AppsPage from "@/src/vesper/pages/apps";
 import WhatsNewPage from "@/src/vesper/pages/whats-new";
 
 // Define route configuration type
@@ -88,6 +88,7 @@ export const KNOWLEDGE_BASE_PATH = "/rag-management";
 export const SETTINGS_PATH = "/settings";
 export const WHATS_NEW_PATH = "/whats-new";
 export const REGISTER_MODEL_PATH = "/register-model";
+export const APPS_PATH = "/apps";
 
 // Function to generate routes based on environment variables
 export const getRoutes = (): RouteConfig[] => {
@@ -102,6 +103,7 @@ export const getRoutes = (): RouteConfig[] => {
       path: REGISTER_MODEL_PATH,
       element: <RegisterModelPage />,
       condition: true,
+      title: "Register Model",
     },
     {
       path: DEPLOYMENTS_PATH,
@@ -125,16 +127,19 @@ export const getRoutes = (): RouteConfig[] => {
       path: "/logs",
       element: <LogsPage />,
       condition: true,
+      title: "Logs",
     },
     {
       path: "/object-detection",
       element: <ObjectDetectionPage />,
       condition: true,
+      title: "Object Detection",
     },
     {
       path: "/face-recognition",
       element: <FaceRecognitionPage />,
       condition: true,
+      title: "Face Recognition",
     },
     {
       path: "/deployed-home",
@@ -150,18 +155,19 @@ export const getRoutes = (): RouteConfig[] => {
       path: "/image-generation",
       element: <ImageGenPage />,
       condition: true,
+      title: "Image Generation",
     },
     {
       path: "/voice-agent",
       element: <VoiceAgentPage />,
       condition: true,
-      title: "Voice Agent"
+      title: "Voice Agent",
     },
     {
       path: "/speech-to-text",
       element: <SpeechToTextPage />,
       condition: true,
-      title: "Speech to Text"
+      title: "Speech to Text",
     },
     {
       path: "/ocr",
@@ -172,7 +178,7 @@ export const getRoutes = (): RouteConfig[] => {
       path: "/api-info/:modelId",
       element: <ApiPage />,
       condition: true,
-      title: 'API'
+      title: "API",
     },
     {
       path: DEPLOYMENT_HISTORY_PATH,
@@ -190,6 +196,7 @@ export const getRoutes = (): RouteConfig[] => {
       path: "/embedding",
       element: <EmbeddingPage />,
       condition: true,
+      title: "Embedding",
     },
     {
       path: "/workflows",
@@ -205,21 +212,24 @@ export const getRoutes = (): RouteConfig[] => {
       path: "/video-generation",
       element: <VideoGenPage />,
       condition: true,
+      title: "Video Generation",
     },
     {
       path: "/training",
-      element: <TrainingPage />,
+      element: <FineTuningPage />,
       condition: true,
+      title: "Fine-tuning",
     },
     {
       path: "/training/:jobId",
-      element: <TrainingJobDetailPage />,
+      element: <FineTuningJobPage />,
       condition: true,
     },
     {
-      path: "/apps",
+      path: APPS_PATH,
       element: <AppsPage />,
       condition: true,
+      title: "Apps",
     },
     {
       // Redirect old voice-pipeline route to voice-agent
