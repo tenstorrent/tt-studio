@@ -36,6 +36,7 @@ from .views import (
 urlpatterns = [
     path("get_containers/", views.ContainersView.as_view()),
     path("hf-lookup/", views.HfLookupView.as_view(), name="hf-lookup"),
+    path("weights-status/", views.WeightsOnDiskView.as_view(), name="weights-status"),
     path("deploy/", views.DeployView.as_view()),
     path("deploy/progress/<str:job_id>/", views.DeploymentProgressView.as_view(), name="deployment-progress"),
     path("deploy/logs/<str:job_id>/", views.DeploymentLogsView.as_view(), name="deployment-logs"),

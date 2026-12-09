@@ -14,6 +14,8 @@ import {
 import type { DeployRequest } from "./hooks/use-deploy-model";
 import type { CatalogCardTag } from "./components/catalog-card";
 import type { CatalogModel, DeploymentItem } from "@/src/vesper/types";
+import type { WeightsOnDisk } from "@/src/vesper/hooks/use-weights-on-disk";
+import { formatBytes } from "@/src/lib/deployProgress";
 import {
   getModelTask,
   getVerification,
@@ -228,8 +230,24 @@ export function getCatalogAction(
  * Tags flagging what to know before deploying a model, from catalog fields
  * only: currently, experimental support on this hardware.
  */
-export function getModelTags(model: CatalogModel): CatalogCardTag[] {
+export function getModelTags(
+  model: CatalogModel,
+  weights?: WeightsOnDisk
+): CatalogCardTag[] {
   const tags: CatalogCardTag[] = [];
+  if (weights?.state === "complete") {
+    tags.push({
+      label: "On disk",
+      variant: "success-subtle",
+      tooltip: `Its weights are already downloaded (${formatBytes(weights.bytes)}), so deploying skips the download.`,
+    });
+  } else if (weights?.state === "partial") {
+    tags.push({
+      label: "Partly downloaded",
+      variant: "info-subtle",
+      tooltip: `${formatBytes(weights.bytes)} of its weights are downloaded. Deploying picks the download up where it stopped.`,
+    });
+  }
   if (typeof model.param_count === "number" && model.param_count > 0) {
     tags.push({
       label: `${model.param_count}B`,

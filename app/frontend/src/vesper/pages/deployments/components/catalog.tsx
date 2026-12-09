@@ -14,6 +14,7 @@ import { EmptyPill } from "@/src/vesper/components/empty-pill";
 import { ModelLogo } from "@/src/vesper/components/model-logo";
 import { useChipStatus } from "@/src/vesper/hooks/use-chip-status";
 import { useFavoriteModels } from "@/src/vesper/hooks/use-favorite-models";
+import { useWeightsOnDisk } from "@/src/vesper/hooks/use-weights-on-disk";
 import { useModelCatalog } from "@/src/vesper/hooks/use-model-catalog";
 import type { CatalogModel, DeploymentItem } from "@/src/vesper/types";
 import { getModelTask } from "@/src/vesper/utils/models";
@@ -62,7 +63,10 @@ export function Catalog({
   const [hfLookupOpen, setHfLookupOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [onDiskOnly, setOnDiskOnly] = useState(false);
   const { favorites, isFavorite, toggleFavorite } = useFavoriteModels();
+  const weightsOnDisk = useWeightsOnDisk();
+  const weights = weightsOnDisk.data;
 
   const compatible = useMemo(
     () => getCompatibleModels(catalog.data ?? []),
@@ -78,11 +82,18 @@ export function Catalog({
         applyCatalogFilters(compatible, filters).filter(
           (model) =>
             (!favoritesOnly || isFavorite(model.id)) &&
+            (!onDiskOnly || weights?.[model.id]?.state === "complete") &&
             matchesCatalogSearch(model, query)
         ),
         isFavorite
       ),
-    [compatible, filters, favoritesOnly, query, isFavorite]
+    [compatible, filters, favoritesOnly, onDiskOnly, weights, query, isFavorite]
+  );
+  const onDiskCount = useMemo(
+    () =>
+      compatible.filter((model) => weights?.[model.id]?.state === "complete")
+        .length,
+    [compatible, weights]
   );
   const favoriteCount = useMemo(
     () => compatible.filter((model) => favorites.includes(model.id)).length,
@@ -188,6 +199,17 @@ export function Catalog({
           >
             {`Favorites${favoriteCount > 0 ? ` (${favoriteCount})` : ""}`}
           </Chip>
+          {(onDiskCount > 0 || onDiskOnly) && (
+            <Chip
+              type="button"
+              size="sm"
+              selected={onDiskOnly}
+              variant={onDiskOnly ? "contrast" : "default"}
+              onChange={() => setOnDiskOnly((on) => !on)}
+            >
+              {`On disk (${onDiskCount})`}
+            </Chip>
+          )}
         </div>
       )}
 
@@ -196,9 +218,11 @@ export function Catalog({
           <EmptyPill>
             {favoritesOnly && favoriteCount === 0
               ? "No favorites yet. Star a model to keep it here."
-              : query.trim()
-                ? `No models match “${query.trim()}”`
-                : "No models match these filters"}
+              : onDiskOnly && onDiskCount === 0
+                ? "No downloaded models yet."
+                : query.trim()
+                  ? `No models match “${query.trim()}”`
+                  : "No models match these filters"}
           </EmptyPill>
         </div>
       )}
@@ -224,7 +248,7 @@ export function Catalog({
                     />
                   }
                   name={model.name}
-                  tags={getModelTags(model)}
+                  tags={getModelTags(model, weights?.[model.id])}
                   status={action.inFlight ? "Deploying" : undefined}
                   disabled={action.disabled}
                   disabledReason={action.disabledReason}

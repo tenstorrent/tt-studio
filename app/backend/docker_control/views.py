@@ -460,6 +460,21 @@ class HfLookupView(View):
         return JsonResponse(body, status=code)
 
 
+class WeightsOnDiskView(View):
+    """Which catalog models already have their weights downloaded on this host.
+
+    ``GET`` returns ``{"models": {catalog_id: {"state", "bytes"}}, "error"}``, where
+    state is complete, partial or missing. Async so the call to the inference-api
+    runs off the event loop; never fails the request (see weights_on_disk).
+    """
+
+    async def get(self, request, *args, **kwargs):
+        from docker_control import weights_on_disk
+
+        body = await asyncio.to_thread(weights_on_disk.weights_by_model)
+        return JsonResponse(body)
+
+
 def _community_model_entries(current_board):
     """Verified community bundles, in the same row shape ContainersView returns for
     the catalog, so the deploy UI lists both as one.
