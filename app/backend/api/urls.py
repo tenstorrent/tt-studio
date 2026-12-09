@@ -35,6 +35,8 @@ urlpatterns = [
     path("board/", include("board_control.urls")),
     path("training/", include("training_control.urls")),
     path("workflows/", include("workflow_control.urls")),
+    # Remote access: pair devices for the desktop app (proxy to the remote-access gateway)
+    path("remote-access/", include("remote_access.urls")),
     # OpenAI-compatible audio endpoint
     path("v1/audio/speech", OpenAIAudioSpeechView.as_view()),
 ]

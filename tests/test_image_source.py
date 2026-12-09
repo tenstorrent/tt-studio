@@ -123,6 +123,7 @@ class TestRequiredImageRefs(unittest.TestCase):
             "ghcr.io/tenstorrent/tt-studio/backend:v2.9.0",
             "ghcr.io/tenstorrent/tt-studio/agent:v2.9.0",
             "ghcr.io/tenstorrent/tt-studio/frontend:v2.9.0",
+            "ghcr.io/tenstorrent/tt-studio/remote-access:v2.9.0",
             "ghcr.io/tenstorrent/tt-studio/docker-control:v2.9.0",
         ])
 

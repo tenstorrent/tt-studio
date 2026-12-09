@@ -28,6 +28,8 @@ BUNDLE_PATHS = (
     "app",
     "inference-api",
     "docker-control-service",
+    # Remote access (the tt_studio_remote image is built from it when it is not pulled).
+    "remote-access",
     "ci/deploy_healthcheck.py",
     ".env.default",
 )

@@ -516,6 +516,9 @@ def serialize_app(app: MarketplaceApp, containers: List[dict]) -> dict:
             status="running",
             container_id=container.get("id"),
             host_port=published_host_port(container, app.container_port),
+            # Remote access relays a host port to the app's container on tt_studio_network.
+            container_name=app.container_name,
+            container_port=app.container_port,
             open_path=app.open_path,
         )
         if "WEBUI_AUTH=True" in (container.get("environment") or []):

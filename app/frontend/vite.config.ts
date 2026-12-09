@@ -37,6 +37,7 @@ const VITE_BACKEND_PROXY_MAPPING: { [key: string]: string } = {
   "training-api": "training",
   "settings-api": "settings",
   "workflows-api": "workflows",
+  "remote-access-api": "remote-access",
 };
 
 const proxyConfig: Record<string, string | ProxyOptions> = Object.fromEntries(
@@ -64,6 +65,10 @@ const proxyConfig: Record<string, string | ProxyOptions> = Object.fromEntries(
             _res: ServerResponse
           ) => {
             console.log("Sending Request to the Target:", req.method, req.url);
+
+            // The caller's address, as nginx sets it in production (replacing anything the client sent). The
+            // backend uses it to keep LAN pairing to the local network.
+            proxyReq.setHeader("X-Real-IP", req.socket.remoteAddress ?? "");
 
             // Ensure proper headers for SSE requests
             if (req.headers.accept?.includes("text/event-stream")) {
