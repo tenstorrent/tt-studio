@@ -3,18 +3,12 @@
 
 import type { ReactNode } from "react";
 import { Button } from "@tenstorrent/vesper/button";
-import { Select } from "@tenstorrent/vesper/select";
 import { Sheet } from "@tenstorrent/vesper/sheet";
 import { Slider } from "@tenstorrent/vesper/slider";
 import { Switch } from "@tenstorrent/vesper/switch";
 import { TextArea } from "@tenstorrent/vesper/text-area";
 import { TextInput } from "@tenstorrent/vesper/text-input";
 import { Typography } from "@tenstorrent/vesper/typography";
-import {
-  RESEARCH_DEPTHS,
-  type ResearchDepth,
-  type ResearchStatus,
-} from "../research";
 import { DEFAULT_SETTINGS, type ModelSettings } from "../use-chat";
 
 function Field({
@@ -66,7 +60,6 @@ export function SettingsSheet({
   maxTokensLimit,
   supportsThinking,
   searchAgentAvailable,
-  researchStatus,
 }: {
   open: boolean;
   onOpenChange(open: boolean): void;
@@ -75,8 +68,6 @@ export function SettingsSheet({
   maxTokensLimit: number;
   supportsThinking: boolean;
   searchAgentAvailable: boolean;
-  /** Whether deep research can run on the selected model (undefined while unknown). */
-  researchStatus: ResearchStatus | undefined;
 }) {
   const set = <K extends keyof ModelSettings>(
     key: K,
@@ -191,47 +182,6 @@ export function SettingsSheet({
                 checked={settings.searchAgent}
                 onChange={(e) => set("searchAgent", e.target.checked)}
               />
-            )}
-            <div className="flex flex-col gap-vesper-3">
-              <Switch
-                label="Deep research"
-                checked={settings.deepResearch}
-                disabled={!settings.deepResearch && !researchStatus?.ok}
-                onChange={(e) => set("deepResearch", e.target.checked)}
-              />
-              <Typography
-                variant="copy-xs"
-                className={
-                  researchStatus?.level === "block"
-                    ? "text-vesper-text-error"
-                    : "text-vesper-text-tertiary"
-                }
-              >
-                {researchStatus?.why ||
-                  "Answers with a report built from web searches, every claim citing its source."}
-              </Typography>
-            </div>
-            {settings.deepResearch && (
-              <Field
-                label="Research depth"
-                hint={
-                  RESEARCH_DEPTHS.find((d) => d.id === settings.researchDepth)
-                    ?.about
-                }
-              >
-                <Select
-                  size="sm"
-                  aria-label="Research depth"
-                  options={RESEARCH_DEPTHS.map((d) => ({
-                    value: d.id,
-                    label: d.label,
-                  }))}
-                  value={settings.researchDepth}
-                  onValueChange={(value) =>
-                    value && set("researchDepth", value as ResearchDepth)
-                  }
-                />
-              </Field>
             )}
           </div>
         </div>

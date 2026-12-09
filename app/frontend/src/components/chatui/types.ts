@@ -46,8 +46,6 @@ export interface ChatMessage {
   timing?: TimingInfo;
   sources?: SourceLink[];
   modelName?: string;
-  /** A deep research answer: the job whose progress and report it shows. */
-  researchJobId?: string;
 }
 
 export type MessageContent =
