@@ -471,7 +471,10 @@ export default function DeploymentsPage() {
       if (item.state === "stopping") return [];
       const menu: MenuItemProps[] = [];
       if (item.state === "active" && item.containerId) {
-        for (const demo of getDemosForModelType(item.modelType)) {
+        for (const demo of getDemosForModelType(
+          item.modelType,
+          item.modelName
+        )) {
           menu.push({
             text: `Open ${demo.label}`,
             onSelect: () =>
@@ -549,7 +552,7 @@ export default function DeploymentsPage() {
         ) : selected ? (
           <DeploymentDetail
             item={selected}
-            demos={getDemosForModelType(selected.modelType)}
+            demos={getDemosForModelType(selected.modelType, selected.modelName)}
             blockers={blockersFor(selected)}
             blockerActions={blockerActions}
             onCancel={() => cancel(selected)}

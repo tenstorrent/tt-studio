@@ -21,6 +21,7 @@ import {
   User,
 } from "@tenstorrent/vesper/icons";
 import type { CatalogModel, DemoLink } from "@/src/vesper/types";
+import { isOcrCapableModel } from "@/src/api/modelsDeployedApis";
 
 type Icon = ComponentType<SVGProps<SVGSVGElement>>;
 
@@ -102,8 +103,16 @@ export function getVerification(
 }
 
 /** The demo pages a model of the given backend type can be used in. */
-export function getDemosForModelType(modelType?: string | null): DemoLink[] {
+export function getDemosForModelType(
+  modelType?: string | null,
+  modelName?: string | null
+): DemoLink[] {
   const type = (modelType ?? "").toLowerCase();
+  // OCR families are VLMs, but they read text off images on their own page
+  // rather than answering in the chat UI.
+  if (type === "vlm" && isOcrCapableModel(modelName ?? undefined)) {
+    return [{ label: "Read Text", href: "/ocr", modelType: type }];
+  }
   switch (type) {
     case "chat":
     case "vlm":
@@ -181,6 +190,8 @@ export function getDemoIcon(href: string): Icon {
       return Eye;
     case "/face-recognition":
       return User;
+    case "/ocr":
+      return Document;
     case "/embedding":
       return Search;
     case "/training":

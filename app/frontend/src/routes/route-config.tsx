@@ -55,6 +55,7 @@ import RagAdminPage from "../pages/RagAdminPage";
 import ImageGenPage from "../pages/ImageGenPage";
 import VoiceAgentPage from "@/src/vesper/pages/voice-agent";
 import SpeechToTextPage from "@/src/vesper/pages/speech-to-text";
+import OcrPage from "../pages/OcrPage";
 import ApiPage from "@/src/vesper/pages/api";
 import DeploymentHistoryPage from "@/src/vesper/pages/deployment-history";
 import TextToSpeechPage from "@/src/vesper/pages/text-to-speech";
@@ -161,6 +162,11 @@ export const getRoutes = (): RouteConfig[] => {
       element: <SpeechToTextPage />,
       condition: true,
       title: "Speech to Text"
+    },
+    {
+      path: "/ocr",
+      element: <OcrPage />,
+      condition: true,
     },
     {
       path: "/api-info/:modelId",

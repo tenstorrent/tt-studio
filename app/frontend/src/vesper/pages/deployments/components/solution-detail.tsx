@@ -62,7 +62,7 @@ export function SolutionDetail({
   const demos: (DemoLink & { member?: DeploymentItem })[] = [
     VOICE_AGENT_DEMO,
     ...members.flatMap((member) =>
-      getDemosForModelType(member.modelType).map((demo) => ({
+      getDemosForModelType(member.modelType, member.modelName).map((demo) => ({
         ...demo,
         member,
       }))

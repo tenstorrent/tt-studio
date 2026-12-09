@@ -78,6 +78,20 @@ export async function mockBackend(page: Page): Promise<void> {
   );
 }
 
+// The onboarding tour auto-starts on a first visit and its spotlight overlay
+// swallows pointer events, so any test that clicks has to opt out. Marking the
+// tour complete in localStorage before the app boots is the same switch a
+// returning user trips. Purely-visual tests do not need this.
+export async function suppressOnboardingTour(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    try {
+      window.localStorage.setItem("tourCompleted:onboarding", "true");
+    } catch {
+      // Storage disabled; the tour will show and the caller will see why.
+    }
+  });
+}
+
 // Console noise that does not indicate a rendering failure. Uncaught page
 // errors are never allowlisted.
 const CONSOLE_ERROR_ALLOWLIST: RegExp[] = [

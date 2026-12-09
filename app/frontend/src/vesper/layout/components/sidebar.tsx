@@ -59,6 +59,7 @@ const DEMO_ORDER = [
   "/video-generation",
   "/object-detection",
   "/face-recognition",
+  "/ocr",
   "/embedding",
   "/training",
 ];
@@ -79,7 +80,7 @@ function useDemoLinks(items: DeploymentItem[]): SidebarItemConfig[] {
     );
     const demos = new Map<string, DemoLink>();
     for (const item of active) {
-      for (const demo of getDemosForModelType(item.modelType)) {
+      for (const demo of getDemosForModelType(item.modelType, item.modelName)) {
         if (!demos.has(demo.href)) demos.set(demo.href, demo);
       }
     }
