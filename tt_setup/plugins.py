@@ -79,6 +79,9 @@ def _write_lock(data: dict) -> None:
     with os.fdopen(fd, "w") as f:
         json.dump(data, f, indent=2, sort_keys=True)
         f.write("\n")
+    # mkstemp creates 0600. The backend container reads this file through a read-only
+    # mount, possibly as a different uid (e.g. Docker with userns-remap), so it must be
+    # world-readable. It holds plugin ids, manifest hashes and timestamps, no secrets.
     os.chmod(tmp, 0o644)
     os.replace(tmp, LOCK_PATH)
 

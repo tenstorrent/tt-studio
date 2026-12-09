@@ -43,6 +43,9 @@ def container_name(plugin_id: str, service_id: str) -> str:
 
 
 def service_base_url(plugin_id: str, service: ServiceSpec) -> str:
+    # Plain HTTP on purpose: this is the plugin's own container, reached by its container
+    # name on tt_studio_network (a private Docker bridge), so the traffic never leaves the
+    # host and plugin images aren't expected to serve TLS.
     return f"http://{container_name(plugin_id, service.id)}:{service.container_port}"
 
 
