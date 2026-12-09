@@ -163,10 +163,20 @@ async function captureDeploy(page: Page, jobId: string) {
   return deploy;
 }
 
+/**
+ * A model's card in the catalog: the button named after the model, not any
+ * labelled control laid over it (such as a favorite star).
+ */
+function catalogCard(page: Page, name: RegExp) {
+  return page
+    .getByRole("button", { name })
+    .and(page.locator("button:not([aria-label])"));
+}
+
 /** Opens a model's deploy panel from the catalog on the Deployments page. */
 async function openDeployPanel(page: Page, name: RegExp) {
   await page.goto("/models-deployed");
-  const card = page.getByRole("button", { name });
+  const card = catalogCard(page, name);
   await expect(card).toBeVisible();
   await expect(card).not.toHaveAttribute("aria-disabled", "true");
   await card.click();
@@ -229,7 +239,7 @@ test.describe("Whole-board All Devices deployment flow", () => {
     const deploy = await captureDeploy(page, "e2e-flux-blocked");
 
     await page.goto("/models-deployed");
-    const card = page.getByRole("button", { name: /FLUX\.1-schnell/ });
+    const card = catalogCard(page, /FLUX\.1-schnell/);
     await expect(card).toBeVisible();
     await expect(card).toHaveAttribute("aria-disabled", "true");
     await card.hover();
