@@ -347,6 +347,7 @@ python run.py plugin remove <id> [--purge]        # delete files and containers;
 - **Plugins dir:** `<repo>/plugins/` for clones (git-ignored apart from bundled examples), or `$TT_STUDIO_HOME/plugins` for the pip install. It's added to `hatch_build.py` `BUNDLE_PATHS` for the bundled examples.
 - **Mount:** the base compose file bind-mounts the plugins dir read-only at `/plugins` in the backend.
 - **Consent:** enable prints what the plugin gets (backend Python code, images it will pull, settings it reads) and records the answer, with the manifest hash, in `plugins.lock.json`. If a manifest changes after consent, the plugin stays disabled until it's re-enabled. `--yes` skips the prompt for automation, like `--accept-terms`.
+- **Install and remove:** `plugin add` checks the plugin id before it builds any path from it and refuses sources that contain symbolic links (a link would be copied as the file it points to and could then be served as an asset). Every `plugin` command checks the id it is given. `git clone` gets `--` before the URL. `plugin remove` also clears the plugin's saved settings, secrets included, so a different plugin installed later under the same id starts empty.
 - `--purge-all` / `--uninstall` also remove plugin containers and volumes.
 
 ## Security and trust

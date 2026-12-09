@@ -49,6 +49,102 @@ def _manifest_module():
     return module
 
 
+def _valid_id(plugin_id) -> bool:
+    """A plugin id as the manifest allows it. Every path, container and volume name is built from it, so check it
+    before using it for anything (an id read from an untrusted plugin.toml or typed on the command line)."""
+    return isinstance(plugin_id, str) and bool(
+        _manifest_module().PLUGIN_ID_RE.match(plugin_id)
+    )
+
+
+def _check_id(plugin_id) -> bool:
+    if _valid_id(plugin_id):
+        return True
+    console.print(
+        f"[error]⛔ {plugin_id!r} isn't a plugin id (lowercase letters, digits and dashes).[/error]"
+    )
+    return False
+
+
+_COPY_IGNORE = (".git", "node_modules", "__pycache__")
+
+
+def _symlinks(root: Path) -> list:
+    """Symbolic links in a plugin source tree (ignoring what's never copied). A link would be copied as the file it
+    points to, so a plugin could ship, say, a host key as one of its assets."""
+    found = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [d for d in dirnames if d not in _COPY_IGNORE]
+        for name in dirnames + filenames:
+            if (Path(dirpath) / name).is_symlink():
+                found.append(str((Path(dirpath) / name).relative_to(root)))
+    return sorted(found)
+
+
+def _settings_path() -> Path:
+    """The backend's plugin settings file (secrets included) on the host side of the persistent volume."""
+    from tt_setup.env_config import get_env_var
+
+    base = get_env_var("HOST_PERSISTENT_STORAGE_VOLUME") or os.path.join(
+        TT_STUDIO_ROOT, "tt_studio_persistent_volume"
+    )
+    return Path(base) / "backend_volume" / "plugin_settings.json"
+
+
+def _forget_settings(plugin_id: str) -> None:
+    """Drop a removed plugin's saved settings, secrets included, so a different plugin installed later under the
+    same id doesn't inherit them. The file belongs to the backend (root, 0600), so when the host can't read or
+    write it, a throwaway container does, keeping it 0600."""
+    path = _settings_path()
+    if not path.exists():
+        return
+    mount = ["docker", "run", "--rm", "-i", "-v", f"{path.parent}:/t", "alpine"]
+    try:
+        raw = path.read_text()
+        direct = True
+    except PermissionError:
+        direct = False
+        raw = subprocess.run(
+            mount + ["cat", f"/t/{path.name}"],
+            check=False,
+            capture_output=True,
+            text=True,
+        ).stdout
+    try:
+        data = json.loads(raw or "{}")
+    except ValueError:
+        return
+    if not isinstance(data, dict) or plugin_id not in data:
+        return
+    del data[plugin_id]
+    payload = json.dumps(data, indent=2, sort_keys=True)
+    if direct:
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".plugin_settings.")
+        with os.fdopen(fd, "w") as f:
+            f.write(payload)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    else:
+        result = subprocess.run(
+            mount
+            + [
+                "sh",
+                "-c",
+                f"umask 077 && cat > /t/.plugin_settings.tmp && mv /t/.plugin_settings.tmp /t/{path.name}",
+            ],
+            input=payload,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            console.print(
+                f"[warning]⚠️  Couldn't clear {plugin_id}'s saved settings in {path}.[/warning]"
+            )
+            return
+    console.print(f"[muted]Cleared {plugin_id}'s saved settings.[/muted]")
+
+
 def _parse(plugin_dir: Path):
     m = _manifest_module()
     try:
@@ -147,10 +243,11 @@ def add(source: str, force: bool = False) -> int:
         src = _resolve_source(source)
         if src is None and ("://" in source or source.startswith("git@")):
             url, _, ref = source.partition("#")  # url#branch-or-tag
+            # "--" so a URL can never be read as a git option (e.g. --upload-pack=...).
             cmd = (
                 ["git", "clone", "--depth", "1"]
-                + (["--branch", ref] if ref else [])
-                + [url, tmp + "/src"]
+                + ([f"--branch={ref}"] if ref else [])
+                + ["--", url, tmp + "/src"]
             )
             console.print(f"[info]📥 Cloning {source}…[/info]")
             if subprocess.run(cmd, check=False).returncode != 0:
@@ -178,11 +275,23 @@ def add(source: str, force: bool = False) -> int:
                 f"[error]⛔ Could not read plugin.id from {MANIFEST_NAME}: {e}[/error]"
             )
             return 1
-        staged = Path(tmp) / "staged" / str(plugin_id)
+        # Check the id before it becomes a path: an absolute or "../" id from an untrusted plugin.toml would make
+        # the copy below write outside the staging directory.
+        if not _check_id(plugin_id):
+            return 1
+        links = _symlinks(src)
+        if links:
+            console.print(
+                f"[error]⛔ Plugins can't contain symbolic links: {', '.join(links[:5])}"
+                f"{' …' if len(links) > 5 else ''}[/error]"
+            )
+            return 1
+        staged = Path(tmp) / "staged" / plugin_id
         shutil.copytree(
             src,
             staged,
-            ignore=shutil.ignore_patterns(".git", "node_modules", "__pycache__"),
+            symlinks=True,
+            ignore=shutil.ignore_patterns(*_COPY_IGNORE),
         )
         manifest = _parse(staged)
         if manifest is None:
@@ -196,7 +305,7 @@ def add(source: str, force: bool = False) -> int:
                 )
                 return 1
             shutil.rmtree(dest)
-        shutil.copytree(staged, dest)
+        shutil.copytree(staged, dest, symlinks=True)
 
     is_git = "://" in source or source.startswith("git@")
     location = source if is_git else str(_resolve_source(source) or source)
@@ -446,6 +555,8 @@ def _pull_models(manifest, include_manual: bool) -> dict:
 
 def models(plugin_id: str, pull: bool = False) -> int:
     """Show (and with pull=True, pull) the model bundles a plugin needs."""
+    if not _check_id(plugin_id):
+        return 1
     pdir = PLUGINS_DIR / plugin_id
     if not (pdir / MANIFEST_NAME).is_file():
         console.print(f"[error]⛔ {plugin_id} is not installed.[/error]")
@@ -504,6 +615,8 @@ def models(plugin_id: str, pull: bool = False) -> int:
 
 
 def enable(plugin_id: str, yes: bool = False, skip_models: bool = False) -> int:
+    if not _check_id(plugin_id):
+        return 1
     pdir = PLUGINS_DIR / plugin_id
     if not (pdir / MANIFEST_NAME).is_file():
         console.print(
@@ -552,6 +665,8 @@ def enable(plugin_id: str, yes: bool = False, skip_models: bool = False) -> int:
 
 
 def disable(plugin_id: str) -> int:
+    if not _check_id(plugin_id):
+        return 1
     lock = _read_lock()
     entry = lock["plugins"].get(plugin_id)
     if not entry or not entry.get("enabled"):
@@ -567,6 +682,8 @@ def disable(plugin_id: str) -> int:
 
 
 def remove(plugin_id: str, purge: bool = False, yes: bool = False) -> int:
+    if not _check_id(plugin_id):
+        return 1
     pdir = PLUGINS_DIR / plugin_id
     lock = _read_lock()
     if not pdir.exists() and plugin_id not in lock["plugins"]:
@@ -584,6 +701,7 @@ def remove(plugin_id: str, purge: bool = False, yes: bool = False) -> int:
     _write_lock(lock)
     if pdir.exists():
         shutil.rmtree(pdir)
+    _forget_settings(plugin_id)
 
     prefix = f"tt_plugin_{plugin_id}_"
     containers = subprocess.run(

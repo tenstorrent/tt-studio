@@ -39,7 +39,9 @@ def plugins_home(tmp_path, monkeypatch):
     restarts = []
     monkeypatch.setattr(cli, "_restart_backend", lambda: restarts.append(1))
     monkeypatch.setattr(cli, "confirm", lambda *a, **k: True)
-    return SimpleNamespace(base=base, restarts=restarts)
+    settings = tmp_path / "persistent" / "backend_volume" / "plugin_settings.json"
+    monkeypatch.setattr(cli, "_settings_path", lambda: settings)
+    return SimpleNamespace(base=base, restarts=restarts, settings=settings)
 
 
 needs_example = pytest.mark.skipif(
@@ -101,6 +103,68 @@ def test_add_rejects_invalid_manifest(plugins_home, tmp_path):
     )
     assert cli.add(str(src)) == 1
     assert not (plugins_home.base / "bad").exists()
+
+
+@pytest.mark.parametrize("bad_id", ["/tmp/escaped", "../../escaped", "Bad_Id", 5])
+def test_add_checks_the_id_before_writing_anything(plugins_home, tmp_path, bad_id):
+    src = tmp_path / "src" / "evil"
+    src.mkdir(parents=True)
+    (src / "plugin.toml").write_text(
+        f'schema_version = 1\n[plugin]\nid = {json.dumps(bad_id)}\nname = "E"\nversion = "1"\n'
+    )
+    (src / "payload.txt").write_text("x")
+    assert cli.add(str(src)) == 1
+    assert not Path("/tmp/escaped").exists()
+    assert not list(tmp_path.rglob("payload.txt"))[1:]  # only the source copy exists
+    assert not plugins_home.base.joinpath("evil").exists()
+
+
+def test_add_refuses_symlinks(plugins_home, tmp_path):
+    secret = tmp_path / "host-secret"
+    secret.write_text("private key")
+    src = _write_src(tmp_path, "linky")
+    (src / "assets").mkdir()
+    (src / "assets" / "logo.png").symlink_to(secret)
+    assert cli.add(str(src)) == 1
+    assert not (plugins_home.base / "linky").exists()
+
+
+def test_git_sources_cannot_inject_options(plugins_home, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        cli.subprocess,
+        "run",
+        lambda cmd, **k: calls.append(cmd) or SimpleNamespace(returncode=1, stdout=""),
+    )
+    assert cli.add("https://example.com/x.git#v1") == 1
+    assert cli.add("--upload-pack=touch /tmp/pwned://x") == 1
+    for cmd in calls:
+        assert cmd[:3] == ["git", "clone", "--depth"]
+        assert cmd[cmd.index("--") + 1].startswith(("https://", "--upload-pack"))
+    assert "--branch=v1" in calls[0]
+
+
+@pytest.mark.parametrize("command", ["models", "enable", "disable", "remove"])
+def test_commands_reject_ids_that_arent_plugin_ids(plugins_home, monkeypatch, command):
+    removed = []
+    monkeypatch.setattr(cli.shutil, "rmtree", lambda p, *a, **k: removed.append(p))
+    for bad in ("..", ".", "../etc", "/"):
+        kwargs = {"yes": True} if command in ("enable", "remove") else {}
+        assert getattr(cli, command)(bad, **kwargs) == 1
+    assert removed == []
+
+
+def test_remove_clears_saved_settings(plugins_home, monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        cli.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="", returncode=0)
+    )
+    src = _write_src(tmp_path, "demo")
+    assert cli.add(str(src)) == 0
+    plugins_home.settings.parent.mkdir(parents=True)
+    plugins_home.settings.write_text(json.dumps({"demo": {"api_token": "s3cret"}, "other": {"k": 1}}))
+    assert cli.remove("demo", yes=True) == 0
+    assert json.loads(plugins_home.settings.read_text()) == {"other": {"k": 1}}
+    assert plugins_home.settings.stat().st_mode & 0o777 == 0o600
 
 
 # --- docker-control policy ------------------------------------------------------
