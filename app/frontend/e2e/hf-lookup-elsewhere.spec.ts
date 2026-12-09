@@ -150,3 +150,39 @@ test("an older backend without elsewhere keeps the old answer", async ({
     page.getByText("Other ways to run it", { exact: true })
   ).toHaveCount(0);
 });
+
+test("a long serve command wraps inside its card", async ({ page }) => {
+  const repo =
+    "some-very-long-organisation-name/qwen4-35b-a3b-blackhole-p300x2-regen-with-a-long-suffix";
+  await openLookup(page, {
+    repo: "Qwen/Qwen4-35B-A3B",
+    hf_url: "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+    matches: [],
+    catalog_error: null,
+    hf: FACTS,
+    elsewhere: {
+      tt_cli_available: null,
+      tt_cli: [],
+      community_error: null,
+      community: [bundle(repo)],
+    },
+  });
+
+  const card = page
+    .getByRole("listitem")
+    .filter({ hasText: `tt serve ${repo}` });
+  await expect(card).toBeVisible();
+  const cardBox = (await card.boundingBox())!;
+  for (const part of [
+    card.locator("code"),
+    card.getByRole("button", { name: `Copy tt serve ${repo}` }),
+    card.getByRole("link", { name: repo }),
+  ]) {
+    const box = (await part.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(cardBox.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(cardBox.x + cardBox.width);
+  }
+  // couldn't tell whether tt-cli is installed: no claim either way
+  await expect(page.getByText("isn't installed")).toHaveCount(0);
+  await expect(page.getByText("is installed on this machine")).toHaveCount(0);
+});

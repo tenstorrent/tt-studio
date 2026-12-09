@@ -48,8 +48,11 @@ export interface CommunityBundle {
 
 /** Other ways to run the model on Tenstorrent hardware, outside TT-Studio */
 export interface HfLookupElsewhere {
-  /** Whether tt-cli is installed on the host */
-  tt_cli_available: boolean;
+  /**
+   * Whether tt-cli is installed on the host; null when that couldn't be found
+   * out (inference-api unreachable or too old, or `tt` failed)
+   */
+  tt_cli_available: boolean | null;
   tt_cli: TtCliModel[];
   community: CommunityBundle[];
   /** Why the Hub couldn't be searched for community builds */

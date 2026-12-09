@@ -181,11 +181,13 @@ function fitText(fits: boolean | null, boards: string[]) {
 function ServeCommand({ command }: { command: string }) {
   const [copied, setCopied] = useState(false);
   return (
-    <div className="flex items-center gap-vesper-2 rounded-vesper-1 bg-vesper-tint-neutral-200 px-vesper-3 py-vesper-1">
-      <code className="flex-1 min-w-0 truncate font-vesper-mono text-sm text-vesper-text-primary">
+    <div className="flex w-full min-w-0 items-center gap-vesper-2 rounded-vesper-1 bg-vesper-tint-neutral-200 px-vesper-3 py-vesper-1">
+      {/* wraps rather than overflowing: a repo id can be ~190 characters */}
+      <code className="flex-1 min-w-0 whitespace-pre-wrap break-all font-vesper-mono text-sm text-vesper-text-primary">
         {command}
       </code>
       <Button
+        className="shrink-0"
         size="sm"
         variant="tertiary"
         aria-label={`Copy ${command}`}
@@ -216,10 +218,10 @@ function ElsewhereRow({
   command: string;
 }) {
   return (
-    <li className="flex flex-col gap-vesper-2 rounded-vesper-2 border border-vesper-border-secondary p-vesper-4">
+    <li className="flex min-w-0 flex-col gap-vesper-2 rounded-vesper-2 border border-vesper-border-secondary p-vesper-4">
       <Typography
         variant="label-md"
-        className="text-vesper-text-primary truncate"
+        className="min-w-0 break-all text-vesper-text-primary"
       >
         {title}
       </Typography>
@@ -296,8 +298,21 @@ function Elsewhere({ elsewhere }: { elsewhere: HfLookupElsewhere }) {
         ))}
       </ul>
       <Typography variant="copy-xs" className="text-vesper-text-tertiary">
-        {elsewhere.tt_cli_available ? (
+        {elsewhere.tt_cli_available === true ? (
           "Run these in a terminal with tt-cli, which is installed on this machine."
+        ) : elsewhere.tt_cli_available === null ? (
+          <>
+            Run these in a terminal with{" "}
+            <a
+              href={TT_CLI_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={LINK_CLASS}
+            >
+              tt-cli
+            </a>
+            , Tenstorrent&apos;s command-line tool.
+          </>
         ) : (
           <>
             These run with{" "}
@@ -358,7 +373,8 @@ function LookupResult({
             ? `${data.catalog_error} Try again once the backend can list models.`
             : other
               ? "TT-Studio can't deploy this model yet, but there are other ways to run it on Tenstorrent hardware."
-              : elsewhere?.tt_cli_available && !elsewhere.community_error
+              : elsewhere?.tt_cli_available === true &&
+                  !elsewhere.community_error
                 ? "Neither TT-Studio nor tt-cli can serve this model yet, and there are no community builds of it on Hugging Face."
                 : "TT-Studio can only deploy models that tt-inference-server supports, and this one isn't among them yet."}
         </Admonition>

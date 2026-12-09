@@ -123,3 +123,13 @@ def test_hardware_labels_fit():
     assert _hardware_labels_fit(["n150"], "P300x2") is False
     assert _hardware_labels_fit(["blackhole_galaxy"], "P300x2") is None
     assert _hardware_labels_fit(["p300x2"], "unknown") is None
+    assert _hardware_labels_fit([], "P300x2") is None
+
+
+def test_hardware_labels_fit_grants_the_mesh_swap_to_vllm_only():
+    from docker_control.views import _hardware_labels_fit
+
+    # A p150x4 build on a P300x2: vLLM swaps meshes, a tt-dit app doesn't.
+    assert _hardware_labels_fit(["p150x4"], "P300x2", vllm=True) is True
+    assert _hardware_labels_fit(["p150x4"], "P300x2", vllm=False) is False
+    assert _hardware_labels_fit(["p150x4"], "P300x2", vllm=None) is None

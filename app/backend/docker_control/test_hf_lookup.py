@@ -609,6 +609,13 @@ def test_tt_cli_matches_degrade_to_unavailable():
         raise requests.ConnectionError("inference-api down")
 
     with patch.object(hf_lookup.requests, "get", get):
+        assert _REAL_FETCH_TT_CLI(QWEN4) == {"available": None, "models": []}
+
+
+def test_tt_cli_matches_report_not_installed():
+    resp = MagicMock(status_code=200)
+    resp.json.return_value = {"available": False, "models": []}
+    with patch.object(hf_lookup.requests, "get", MagicMock(return_value=resp)):
         assert _REAL_FETCH_TT_CLI(QWEN4) == {"available": False, "models": []}
 
 
@@ -630,16 +637,20 @@ BUNDLE = {
     "url": "https://huggingface.co/moconnor/qwen4-35b-a3b-qb2-regen",
     "boards": ["p300x2"],
     "linked": True,
+    "vllm": None,
 }
 
 
 def test_lookup_lists_unverified_bundles_with_how_to_serve_them(monkeypatch):
     monkeypatch.setattr(hf_lookup, "fetch_community_bundles", _bundles(BUNDLE))
-    monkeypatch.setattr(hf_lookup, "_is_verified", lambda repo: False)
+    monkeypatch.setattr(hf_lookup, "_verified", lambda repos: {})
     rows = [{"id": "x", "hf_model_id": "a/b", "current_board": "P300x2"}]
     with patch.object(hf_lookup, "cached_hf_facts", return_value=dict(FACTS)):
         code, body = _lookup(
-            QWEN4, lambda: rows, None, fits=lambda boards, board: board == "P300x2"
+            QWEN4,
+            lambda: rows,
+            None,
+            fits=lambda boards, board, vllm: board == "P300x2",
         )
     assert code == 200
     assert body["matches"] == []
@@ -648,6 +659,7 @@ def test_lookup_lists_unverified_bundles_with_how_to_serve_them(monkeypatch):
     assert bundle["verified"] is False
     assert bundle["fits"] is True
     assert bundle["serve_command"] == "tt serve moconnor/qwen4-35b-a3b-qb2-regen"
+    assert "vllm" not in bundle
 
 
 def test_lookup_turns_a_bundle_studio_offers_into_a_deploy_match(monkeypatch):
@@ -684,9 +696,11 @@ def test_lookup_lists_tt_cli_models_only_when_studio_lacks_the_model(monkeypatch
 
 def test_lookup_survives_a_broken_fit_judge(monkeypatch):
     monkeypatch.setattr(hf_lookup, "fetch_community_bundles", _bundles(BUNDLE))
-    monkeypatch.setattr(hf_lookup, "_is_verified", lambda repo: True)
+    monkeypatch.setattr(
+        hf_lookup, "_verified", lambda repos: {r.lower(): True for r in repos}
+    )
 
-    def boom(boards, board):
+    def boom(boards, board, vllm):
         raise RuntimeError("no board map")
 
     rows = [{"id": "x", "hf_model_id": "a/b", "current_board": "P150"}]
@@ -695,3 +709,64 @@ def test_lookup_survives_a_broken_fit_judge(monkeypatch):
     assert code == 200
     assert body["elsewhere"]["community"][0]["fits"] is None
     assert body["elsewhere"]["community"][0]["verified"] is True
+
+
+def test_lookup_searches_bundles_with_the_hubs_spelling(monkeypatch):
+    seen = []
+
+    def bundles(repo, token):
+        seen.append(repo)
+        return [], None
+
+    monkeypatch.setattr(hf_lookup, "fetch_community_bundles", bundles)
+    facts = {**FACTS, "canonical_repo": QWEN4}
+    with patch.object(hf_lookup, "cached_hf_facts", return_value=facts):
+        _, body = _lookup("qwen/qwen4-35b-a3b", lambda: [], None)
+    assert seen == [QWEN4]
+    assert "canonical_repo" not in body["hf"]
+    assert body["repo"] == "qwen/qwen4-35b-a3b"
+
+
+def test_fetch_hf_facts_records_the_hubs_spelling():
+    meta = {**META, "id": "Owner/Model"}
+    with patch.object(hf_lookup.requests, "get", MagicMock(return_value=_Resp(200, meta))):
+        facts = fetch_hf_facts("owner/model", None)
+    assert facts["canonical_repo"] == "Owner/Model"
+
+
+def test_lookup_keeps_a_bundle_only_named_like_it_out_of_the_matches(monkeypatch):
+    named = {**BUNDLE, "linked": False}
+    monkeypatch.setattr(hf_lookup, "fetch_community_bundles", _bundles(named))
+    monkeypatch.setattr(hf_lookup, "_verified", lambda repos: {})
+    offered = {
+        "id": "id_community-moconnor/qwen4-35b-a3b-qb2-regen@p300x2",
+        "hf_model_id": "moconnor/Qwen4-35B-A3B-QB2-ttq",
+        "source": "community",
+    }
+    with patch.object(hf_lookup, "cached_hf_facts", return_value=dict(FACTS)):
+        _, body = _lookup(QWEN4, lambda: [offered], None)
+    assert body["matches"] == []
+    assert [b["repo"] for b in body["elsewhere"]["community"]] == [BUNDLE["repo"]]
+    assert body["elsewhere"]["community"][0]["linked"] is False
+
+
+def test_verified_follows_tt_clis_rule(monkeypatch):
+    from shared_config import community_model_config
+
+    monkeypatch.setattr(
+        community_model_config,
+        "verified_bundle_repos",
+        lambda: frozenset({"someone/curated-bundle"}),
+    )
+    assert hf_lookup._verified(
+        ["Tenstorrent/copy", "Someone/Curated-Bundle", "someone/other"]
+    ) == {
+        "tenstorrent/copy": True,
+        "someone/curated-bundle": True,
+        "someone/other": False,
+    }
+
+
+def test_bundle_rows_mark_vllm_only_when_tagged():
+    assert hf_lookup._bundle_row({"id": "a/b", "tags": ["vLLM", "p150x4"]}, True)["vllm"] is True
+    assert hf_lookup._bundle_row({"id": "a/b", "tags": ["tt-dit-server"]}, True)["vllm"] is None

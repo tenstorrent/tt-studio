@@ -18,6 +18,7 @@ from tt_cli_catalog import catalog_matches, load_catalog, lookup  # noqa: E402
 
 QWEN = {
     "name": "Qwen3-32B",
+    "engines": ["vLLM"],
     "hf_repo": "Qwen/Qwen3-32B",
     "devices": {
         "p300x2": {"supported": True, "status": "FUNCTIONAL"},
@@ -44,12 +45,27 @@ def test_boards_skip_unsupported_devices_and_status_is_the_best():
     (row,) = catalog_matches("Qwen/Qwen3-32B", [QWEN])
     assert row["boards"] == ["p300x2", "p150x4"]
     assert row["status"] == "COMPLETE"
+    assert row["vllm"] is True
+
+
+def test_status_ignores_unsupported_devices():
+    model = {
+        "name": "M",
+        "hf_repo": "a/b",
+        "devices": {
+            "n150": {"supported": False, "status": "COMPLETE"},
+            "p150": {"supported": True, "status": "EXPERIMENTAL"},
+        },
+    }
+    (row,) = catalog_matches("a/b", [model])
+    assert row["status"] == "EXPERIMENTAL"
 
 
 def test_boards_fall_back_to_hardware_list():
     (row,) = catalog_matches("meta-llama/Llama-3.1-8B", [LLAMA])
     assert row["boards"] == ["n150"]
     assert row["status"] is None
+    assert row["vllm"] is False
 
 
 def test_rows_without_a_repo_or_name_are_ignored():
@@ -57,11 +73,17 @@ def test_rows_without_a_repo_or_name_are_ignored():
 
 
 def test_lookup_reports_unavailable_without_tt_cli():
-    assert lookup("Qwen/Qwen3-32B", load=lambda: None) == {"available": False, "models": []}
+    body = lookup("Qwen/Qwen3-32B", load=lambda: [QWEN], find=lambda: None)
+    assert body == {"available": False, "models": []}
+
+
+def test_lookup_reports_unknown_when_tt_cli_fails():
+    body = lookup("Qwen/Qwen3-32B", load=lambda: None, find=lambda: "/bin/tt")
+    assert body == {"available": None, "models": []}
 
 
 def test_lookup_returns_matches():
-    body = lookup("Qwen/Qwen3-32B", load=lambda: [QWEN])
+    body = lookup("Qwen/Qwen3-32B", load=lambda: [QWEN], find=lambda: "/bin/tt")
     assert body["available"] is True
     assert [m["name"] for m in body["models"]] == ["Qwen3-32B"]
 
@@ -91,15 +113,22 @@ def test_load_catalog_caches_by_path_and_time():
     assert len(calls) == 2
 
 
-def test_load_catalog_does_not_cache_a_failure():
+def test_load_catalog_retries_a_failure_only_after_a_while():
     calls = []
+    clock = [0.0]
 
     def run(tt):
         calls.append(tt)
         return None
 
-    assert load_catalog(find=lambda: "/bin/tt", run=run) is None
-    assert load_catalog(find=lambda: "/bin/tt", run=run) is None
+    def load():
+        return load_catalog(find=lambda: "/bin/tt", run=run, now=lambda: clock[0])
+
+    assert load() is None
+    assert load() is None
+    assert len(calls) == 1
+    clock[0] += tt_cli_catalog.FAILURE_TTL_S + 1
+    load()
     assert len(calls) == 2
 
 
@@ -141,8 +170,9 @@ def test_endpoint(monkeypatch):
     api = pytest.importorskip("api")
     from fastapi.testclient import TestClient
 
-    monkeypatch.setattr(tt_cli_catalog, "load_catalog", lambda: [QWEN])
-    monkeypatch.setattr(tt_cli_catalog.lookup, "__defaults__", (tt_cli_catalog.load_catalog,))
+    monkeypatch.setattr(
+        tt_cli_catalog.lookup, "__defaults__", (lambda: [QWEN], lambda: "/bin/tt")
+    )
     client = TestClient(api.app)
     ok = client.get("/tt-cli/catalog", params={"repo": "Qwen/Qwen3-32B"})
     assert ok.status_code == 200

@@ -32,8 +32,11 @@ logger = logging.getLogger(__name__)
 DEFAULT_TT_CLI = Path.home() / ".tenstorrent-venv" / "bin" / "tt"
 TT_CLI_ENV = "TT_CLI_PATH"
 LIST_ARGS = ["model", "list", "--all", "--catalog", "--json"]
-LIST_TIMEOUT_S = 30
+# Under the backend's 15 s wait, so a stuck `tt` is given up here first.
+LIST_TIMEOUT_S = 10
 CACHE_TTL_S = 600
+# A broken `tt` is retried at most this often, so lookups don't each wait on it.
+FAILURE_TTL_S = 60
 MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 MAX_MATCHES = 20
 REPO_ID_RE = re.compile(r"^[\w.-]{1,96}/[\w.-]{1,96}$", re.ASCII)
@@ -88,15 +91,16 @@ def load_catalog(
     tt = find()
     if tt is None:
         return None
+    # One run at a time: concurrent lookups wait for it rather than each starting `tt`.
     with _lock:
         at = _cache["at"]
-        if at is not None and _cache["path"] == tt and now() - at < CACHE_TTL_S:
-            return _cache["models"]
-    models = run(tt)
-    if models is not None:
-        with _lock:
-            _cache.update(at=now(), path=tt, models=models)
-    return models
+        if at is not None and _cache["path"] == tt:
+            ttl = CACHE_TTL_S if _cache["models"] is not None else FAILURE_TTL_S
+            if now() - at < ttl:
+                return _cache["models"]
+        models = run(tt)
+        _cache.update(at=now(), path=tt, models=models)
+        return models
 
 
 def clear_cache() -> None:
@@ -118,13 +122,13 @@ def _boards(model: Dict[str, Any]) -> List[str]:
 
 
 def _status(model: Dict[str, Any]) -> Optional[str]:
-    """The best support status across devices (COMPLETE beats FUNCTIONAL...)."""
+    """The best support status across the devices that can serve it."""
     order = ["COMPLETE", "FUNCTIONAL", "EXPERIMENTAL"]
     devices = model.get("devices")
     seen = {
         info.get("status")
         for info in (devices.values() if isinstance(devices, dict) else [])
-        if isinstance(info, dict)
+        if isinstance(info, dict) and info.get("supported") is not False
     }
     return next((s for s in order if s in seen), None)
 
@@ -148,16 +152,31 @@ def catalog_matches(repo: str, models: List[Dict[str, Any]]) -> List[Dict[str, A
                 "hf_repo": hf_repo,
                 "boards": _boards(model),
                 "status": _status(model),
+                # vLLM models may run on the other four-chip Blackhole mesh too.
+                "vllm": any(
+                    isinstance(e, str) and e.lower() == "vllm"
+                    for e in model.get("engines") or []
+                ),
             }
         )
     return out[:MAX_MATCHES]
 
 
-def lookup(repo: str, load: Callable[[], Optional[List[Dict[str, Any]]]] = load_catalog) -> Dict[str, Any]:
-    """The ``GET /tt-cli/catalog?repo=`` body. Raises ValueError for a bad repo id."""
+def lookup(
+    repo: str,
+    load: Callable[[], Optional[List[Dict[str, Any]]]] = load_catalog,
+    find: Callable[[], Optional[str]] = find_tt_cli,
+) -> Dict[str, Any]:
+    """The ``GET /tt-cli/catalog?repo=`` body. Raises ValueError for a bad repo id.
+
+    ``available`` is True when tt-cli answered, False when it isn't installed, and
+    None when it is there but couldn't list its catalog.
+    """
     if not REPO_ID_RE.match(repo or "") or ".." in repo:
         raise ValueError("repo must be an owner/name Hugging Face id")
+    if find() is None:
+        return {"available": False, "models": []}
     models = load()
     if models is None:
-        return {"available": False, "models": []}
+        return {"available": None, "models": []}
     return {"available": True, "models": catalog_matches(repo, models)}

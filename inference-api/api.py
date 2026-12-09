@@ -3592,7 +3592,8 @@ async def resolve_image(model: str, device: str, impl: Optional[str] = None):
 async def tt_cli_catalog_matches(repo: str):
     """Models in tt-cli's released catalog built from Hugging Face ``repo``.
 
-    ``available`` is false when tt-cli isn't installed (or isn't usable) on this host.
+    ``available`` is false when tt-cli isn't installed on this host, null when it
+    is but couldn't list its catalog.
     """
     try:
         return await asyncio.to_thread(tt_cli_catalog.lookup, repo)
