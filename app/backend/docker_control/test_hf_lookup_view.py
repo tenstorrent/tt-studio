@@ -104,3 +104,44 @@ def test_containers_view_still_lists_catalog_rows():
         resp = ContainersView.as_view()(RequestFactory().get("/docker/get_containers/"))
     assert resp.status_code == 200
     assert resp.data == ROWS
+
+
+def test_catalog_rows_carry_model_facts():
+    from docker_control import views
+    from shared_config.model_config import model_implmentations
+
+    with (
+        patch.object(views, "detect_board_type", return_value="unknown"),
+        patch.object(views, "_community_model_entries", return_value=[]),
+    ):
+        rows = {row["id"]: row for row in ContainersView.catalog_rows()}
+    assert rows
+    for impl_id, impl in model_implmentations.items():
+        row = rows[impl_id]
+        assert row["param_count"] == impl.param_count
+        chat = impl.service_route == "/v1/chat/completions"
+        assert row["tool_calling"] is (chat and bool(impl.tool_call_parser))
+        assert row["reasoning"] is (chat and bool(impl.reasoning_parser))
+    # the shipped catalog has models with each fact, so the UI has something to show
+    assert any(r["tool_calling"] for r in rows.values())
+    assert any(r["reasoning"] for r in rows.values())
+    assert any(isinstance(r["param_count"], int) for r in rows.values())
+
+
+def test_base_models_claim_no_parsers_their_deploy_never_enables():
+    from docker_control import views
+    from shared_config.model_config import model_implmentations
+
+    with (
+        patch.object(views, "detect_board_type", return_value="unknown"),
+        patch.object(views, "_community_model_entries", return_value=[]),
+    ):
+        rows = {row["id"]: row for row in ContainersView.catalog_rows()}
+    base = [
+        impl_id
+        for impl_id, impl in model_implmentations.items()
+        if impl.service_route == "/v1/completions" and impl.tool_call_parser
+    ]
+    # Llama-3.1-70B and friends carry a parser but serve /v1/completions
+    assert base
+    assert not any(rows[impl_id]["tool_calling"] for impl_id in base)
