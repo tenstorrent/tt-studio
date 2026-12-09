@@ -1,0 +1,99 @@
+{
+  "_comment": "Plugins listed in the marketplace by default. Entries carry their own metadata (the backend can't read plugin sources). Add private/local entries in <plugins dir>/catalog.local.json instead of editing this file. available=false entries are placeholders ('coming soon').",
+  "items": [
+    {
+      "id": "hello-world",
+      "name": "Hello World",
+      "publisher": "Tenstorrent",
+      "version": "0.1.0",
+      "description": "Reference plugin: a page, a helper service, a backend route and settings.",
+      "tags": [
+        "example",
+        "developer"
+      ],
+      "icon": "sparkles",
+      "verified": true,
+      "source": {
+        "type": "path",
+        "location": "examples/plugins/hello-world"
+      },
+      "contributes": {
+        "pages": 1,
+        "services": 1,
+        "backend": true,
+        "settings": 3,
+        "models": 1
+      },
+      "permissions": [
+        "Runs Python code inside the TT-Studio backend (package 'hello_world'), with the backend's access to Docker control, settings and secrets, and the persistent volume.",
+        "Pulls and runs container traefik/whoami:v1.10.1 (service 'echo'); no Tenstorrent devices, no host ports.",
+        "Adds the page 'Hello World' at /plugins/hello-world, running inside the TT-Studio web app.",
+        "Uses the model bundle jashansinghTT/minimax-music3-blackhole (optional, pulled when the plugin is enabled, about 0.9 GB); it is deployed through TT-Studio, not by the plugin.",
+        "Stores 3 setting(s), including secrets (api_token)."
+      ],
+      "models": [
+        {
+          "id": "example-bundle",
+          "repo": "jashansinghTT/minimax-music3-blackhole",
+          "model_type": null,
+          "required": false,
+          "description": "Example of a declared model requirement (Hello World doesn't use it).",
+          "size_hint": "about 0.9 GB",
+          "pull": "on_enable"
+        }
+      ]
+    },
+    {
+      "id": "benchmark-runner",
+      "name": "Benchmark Runner",
+      "publisher": "Tenstorrent",
+      "description": "Sweep concurrency and sequence lengths against your deployed models and chart throughput, time to first token and latency percentiles.",
+      "tags": [
+        "performance",
+        "llm"
+      ],
+      "icon": "chart",
+      "verified": true,
+      "available": false
+    },
+    {
+      "id": "model-arena",
+      "name": "Model Arena",
+      "publisher": "Tenstorrent",
+      "description": "Send one prompt to two deployed chat models side by side and vote blind, to compare quantizations, builds or models.",
+      "tags": [
+        "llm",
+        "evaluation"
+      ],
+      "icon": "scale",
+      "verified": true,
+      "available": false
+    },
+    {
+      "id": "audio-studio",
+      "name": "Audio Studio",
+      "publisher": "Community",
+      "description": "Record, transcribe and re-voice audio with deployed speech-recognition and text-to-speech models.",
+      "tags": [
+        "audio",
+        "speech"
+      ],
+      "icon": "music",
+      "verified": false,
+      "available": false
+    },
+    {
+      "id": "dataset-labeler",
+      "name": "Dataset Labeler",
+      "publisher": "Community",
+      "description": "Label image datasets with a deployed vision-language model in the loop, then export for fine-tuning.",
+      "tags": [
+        "vision",
+        "data"
+      ],
+      "icon": "tag",
+      "verified": false,
+      "available": false
+    }
+  ]
+}
