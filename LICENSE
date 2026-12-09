@@ -214,6 +214,14 @@ distributed as part of the software:
 - huggingface-hub (Apache-2.0) [License available here](https://github.com/huggingface/huggingface_hub/blob/main/LICENSE)
 - ms-marco-MiniLM-L-6-v2 reranker model, ONNX export Xenova/ms-marco-MiniLM-L-6-v2 (Apache-2.0, downloaded at runtime) [License available here](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L-6-v2)
 - tt-model-manager (Apache-2.0, installed from GitHub at runtime by run.py) [License available here](https://github.com/tenstorrent/tt-model-manager/blob/main/LICENSE)
+- wireguard-go (MIT, compiled into the remote-access image and the desktop app's tunnel sidecar) [License available here](https://git.zx2c4.com/wireguard-go/tree/LICENSE)
+- wintun Go bindings (MIT, Windows tunnel sidecar) [License available here](https://git.zx2c4.com/wintun-go/tree/LICENSE)
+- gVisor netstack (Apache-2.0, compiled into the remote-access image and the tunnel sidecar) [License available here](https://github.com/google/gvisor/blob/master/LICENSE)
+- grandcat/zeroconf (MIT, mDNS discovery) [License available here](https://github.com/grandcat/zeroconf/blob/master/LICENSE)
+- miekg/dns (BSD-3-Clause, used by zeroconf) [License available here](https://github.com/miekg/dns/blob/master/LICENSE)
+- cenkalti/backoff (MIT, used by zeroconf) [License available here](https://github.com/cenkalti/backoff/blob/v4/LICENSE)
+- google/btree (Apache-2.0, used by gVisor) [License available here](https://github.com/google/btree/blob/master/LICENSE)
+- Go extended libraries golang.org/x/crypto, x/net, x/sys, x/time (BSD-3-Clause) [License available here](https://go.dev/LICENSE)
 
 -------------------------------------------------------------------------------
 Wake-Word Model Training Data:

@@ -339,6 +339,58 @@ def run_model_command(
     _run(args)
 
 
+remote_app = typer.Typer(
+    help="Reach this box from the TT-Studio desktop app over WireGuard: on/off, pairing, devices (needs TT-Studio running).",
+    no_args_is_help=True,
+)
+app.add_typer(remote_app, name="remote-access")
+
+
+@remote_app.command("enable")
+def remote_enable_command(
+    endpoint: Optional[str] = typer.Option(None, "--endpoint", metavar="HOST", help="Public DDNS name or IP for use away from home (forward its UDP port on the router). Pass \"\" to go back to this network only."),
+    box_name: Optional[str] = typer.Option(None, "--name", help="Name shown to devices (default: hostname)."),
+):
+    """Turn remote access on (same as the switch in Settings → Pair a device). TT-Studio must be running."""
+    from tt_setup import remote_access
+    raise typer.Exit(remote_access.enable(endpoint, box_name=box_name))
+
+
+@remote_app.command("disable")
+def remote_disable_command():
+    """Turn remote access off (paired devices are kept)."""
+    from tt_setup import remote_access
+    raise typer.Exit(remote_access.disable())
+
+
+@remote_app.command("status")
+def remote_status_command():
+    """Show endpoints, the tunnel and paired devices."""
+    from tt_setup import remote_access
+    raise typer.Exit(remote_access.status())
+
+
+@remote_app.command("pair")
+def remote_pair_command():
+    """Create a pairing code and link here (headless boxes); approve LAN claims in the terminal."""
+    from tt_setup import remote_access
+    raise typer.Exit(remote_access.pair())
+
+
+@remote_app.command("publish-app")
+def remote_publish_app_command(source: str = typer.Argument(..., metavar="FOLDER", help="Folder with desktop-app installers (a local build's bundle/ folder, or a downloaded CI/release artifact).")):
+    """Offer desktop-app installers for download in Settings → Pair a device → Get the app."""
+    from tt_setup import remote_access
+    raise typer.Exit(remote_access.publish_app(source))
+
+
+@remote_app.command("revoke")
+def remote_revoke_command(device_id: str = typer.Argument(..., metavar="DEVICE_ID")):
+    """Unpair a device and cut its tunnel."""
+    from tt_setup import remote_access
+    raise typer.Exit(remote_access.revoke(device_id))
+
+
 # Flags that accept an optional value: bare usage injects a sentinel meaning
 # "open the interactive picker/prompt" (the vendored click in this typer
 # version can't express an option with an optional value).

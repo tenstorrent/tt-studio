@@ -268,6 +268,56 @@ services:
     networks:
       - tt_studio_network
 
+  # Remote access for the TT-Studio desktop app: WireGuard (in userspace) and device pairing. Always running; off
+  # until the owner turns it on in Settings -> Pair a device. Only then does anything listen on its UDP port (27343,
+  # TT_REMOTE_WG_PORT; the one port to forward on a router for use away from home). Docker publishes it like
+  # TT-Studio's other ports. Unprivileged: the entrypoint hands it its folder, then it runs as an ordinary user.
+  tt_studio_remote:
+    container_name: tt_studio_remote
+    hostname: tt-studio-remote
+    image: ${TT_STUDIO_IMAGE_REGISTRY:-ghcr.io/tenstorrent/tt-studio}/remote-access:${TT_STUDIO_IMAGE_TAG:-latest}
+    build:
+      context: ../remote-access
+    networks:
+      - tt_studio_network
+    ports:
+      - "${TT_REMOTE_WG_PORT:-27343}:27343/udp"
+    environment:
+      # State (key, devices, settings) and the management socket, which the backend reaches through its own mount
+      # of the persistent volume (remote_access/admin.sock). The folder is private to these containers.
+      - TT_REMOTE_STATE=/state
+      - TT_REMOTE_SOCKET=/state/admin.sock
+      - TT_REMOTE_WG_PORT=${TT_REMOTE_WG_PORT:-27343}
+      # Optional overrides; by default the discovery helper reports the host's LAN address and name.
+      - TT_REMOTE_LAN_ADDRESS=${TT_REMOTE_LAN_ADDRESS:-}
+      - TT_REMOTE_BOX_NAME=${TT_REMOTE_BOX_NAME:-}
+    volumes:
+      - ${HOST_PERSISTENT_STORAGE_VOLUME}/remote_access:/state
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  # Its LAN helper: tells it the box's LAN address and, while remote access is on, advertises the box over mDNS so
+  # the desktop app finds it. Host network for both; no ports of its own, no capabilities beyond the entrypoint's.
+  tt_studio_remote_discovery:
+    container_name: tt_studio_remote_discovery
+    image: ${TT_STUDIO_IMAGE_REGISTRY:-ghcr.io/tenstorrent/tt-studio}/remote-access:${TT_STUDIO_IMAGE_TAG:-latest}
+    build:
+      context: ../remote-access
+    command: ["discovery"]
+    network_mode: host
+    environment:
+      - TT_REMOTE_STATE=/state
+      - TT_REMOTE_SOCKET=/state/admin.sock
+      - TT_REMOTE_API_PORT=${FRONTEND_PORT:-3000}
+    volumes:
+      - ${HOST_PERSISTENT_STORAGE_VOLUME}/remote_access:/state
+    depends_on:
+      - tt_studio_remote
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
 networks:
   tt_studio_network:
     # need external flag to allow for the backend to manage the docker network

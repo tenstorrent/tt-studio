@@ -8,11 +8,12 @@ import {
   TabsRoot,
   TabTrigger,
 } from "@tenstorrent/vesper/tabs";
-import { Bug, Lock, Server, Shield } from "@tenstorrent/vesper/icons";
+import { Bug, Link, Lock, Server, Shield } from "@tenstorrent/vesper/icons";
 import { Keys } from "./components/keys";
 import { ApiKeys } from "./components/api-keys";
 import { BugReport } from "./components/bug-report";
 import { ServingBackend } from "./components/serving-backend";
+import { PairDevice } from "./components/pair-device";
 
 const TAB_ITEMS: {
   label: string;
@@ -43,6 +44,12 @@ const TAB_ITEMS: {
     value: "serving-backend",
     icon: <Server />,
     content: <ServingBackend />,
+  },
+  {
+    label: "Pair a device",
+    value: "pair-device",
+    icon: <Link />,
+    content: <PairDevice />,
   },
 ];
 

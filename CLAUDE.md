@@ -19,6 +19,7 @@ inference endpoints with no local hardware.
 | Agent | 8080 | Docker | LLM agent service (`app/agent/`) |
 | ChromaDB | 8111 | Docker | Vector DB for RAG |
 | Docker control | internal 8002 | Docker (`tt_studio_network`) | JWT-secured Docker API wrapper (`docker-control-service/`) |
+| Remote access | UDP 27343 (only while turned on) | Docker | WireGuard + pairing for the desktop app (`remote-access/`, `tt_studio_remote` + `tt_studio_remote_discovery`) |
 
 Containers share the `tt_studio_network` bridge; the backend reaches Docker
 Control at `http://docker-control:8002` and the inference API via
@@ -108,6 +109,7 @@ build), `TT_INFERENCE_ARTIFACT_VERSION`/`_BRANCH` (override that build), and the
   [Troubleshooting](dev-docs/troubleshooting.md),
   [Model interface](dev-docs/model-interface.md),
   [vLLM models](dev-docs/HowToRun_vLLM_Models.md),
+  [Remote access](dev-docs/remote-access.md),
   [Launcher terminal design](dev-docs/launcher-terminal-design.md) (read before changing
   `tt_setup/` terminal output). Also [README](README.md),
   [Contributing](CONTRIBUTING.md), [Agent](app/agent/README.md).

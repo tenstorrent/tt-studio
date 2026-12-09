@@ -74,7 +74,7 @@ def decide_image_source(build_images, worktree_dirty, dev_mode, frontend_stock):
 
 def required_image_refs(dev_mode, registry, tag, include_docker_control=True):
     """The TT-Studio images the selected compose overlay will run."""
-    names = ["backend", "agent", "frontend-dev" if dev_mode else "frontend"]
+    names = ["backend", "agent", "frontend-dev" if dev_mode else "frontend", "remote-access"]
     if include_docker_control:
         names.append("docker-control")
     return [f"{registry}/{name}:{tag}" for name in names]
@@ -102,7 +102,7 @@ def describe_pull_fallback(kind, tag, cached):
 
 
 def is_worktree_dirty():
-    """True when app/ differs from HEAD (or git state can't be read — build is
+    """True when app/ or remote-access/ differs from HEAD (or git state can't be read — build is
     the safe default: never run prebuilt bits over modified sources). The model
     catalog doesn't count: it is resynced from the model support spec, and the
     backend reads it through the ./backend bind mount, not from the image.
@@ -113,7 +113,7 @@ def is_worktree_dirty():
         return False
     try:
         result = subprocess.run(
-            ["git", "-C", TT_STUDIO_ROOT, "status", "--porcelain", "--", "app/"],
+            ["git", "-C", TT_STUDIO_ROOT, "status", "--porcelain", "--", "app/", "remote-access/"],
             capture_output=True, text=True, check=False,
         )
     except Exception:
