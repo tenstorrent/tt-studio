@@ -20,11 +20,12 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterable
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlencode, urljoin, urlsplit
 
 import requests
 
 from api.hf_access import HF_ENDPOINT, check_hf_repos
+from shared_config.backend_config import backend_config
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +101,107 @@ def match_catalog(repo: str, rows: Iterable[dict]) -> list[dict]:
         if isinstance(row.get("hf_model_id"), str)
         and row["hf_model_id"].strip().lower() == want
     ]
+
+
+# Every bundle tt-model-manager publishes carries this tag on the Hub; tt-cli's
+# `tt model list` finds community bundles the same way.
+TT_MODEL_CATALOG_TAG = "tt-model-catalog"
+MAX_BUNDLES = 20
+TT_CLI_TIMEOUT_S = 15
+# Hub tags that name a board or mesh, e.g. p150, p300x2, n300, t3k.
+_BOARD_TAG_RE = re.compile(r"^(?:p\d+[a-z]?|n\d+|t3k|galaxy)(?:x\d+)?$")
+
+
+def _bundle_row(meta: dict, linked: bool) -> dict | None:
+    repo = meta.get("id") or meta.get("modelId")
+    if not isinstance(repo, str) or not _valid_repo(repo):
+        return None
+    tags = [t for t in meta.get("tags") or [] if isinstance(t, str)]
+    return {
+        "repo": repo,
+        "url": hf_page_url(repo),
+        "boards": [t for t in tags if _BOARD_TAG_RE.match(t)],
+        # Only a vLLM bundle may run on the other four-chip Blackhole mesh; most
+        # bundles don't tag their engine, so unknown stays unknown.
+        "vllm": True if "vllm" in (t.lower() for t in tags) else None,
+        # The bundle's card names this repo as its base model. Otherwise it was
+        # only found by name, which may be a different model with a similar one.
+        "linked": linked,
+    }
+
+
+def fetch_community_bundles(repo: str, token: str | None) -> tuple[list[dict], str | None]:
+    """tt-model-manager bundles on the Hub for ``repo``: built from it (their card
+    says so) first, then ones named like it. Never raises.
+
+    The Hub's ``base_model:`` filter is case-sensitive, so ``repo`` must be the
+    canonical id (as the Hub spells it), not whatever casing was pasted.
+    """
+    name = repo.split("/", 1)[1]
+    queries = [
+        (True, [("filter", TT_MODEL_CATALOG_TAG), ("filter", f"base_model:{repo}")]),
+        (False, [("filter", TT_MODEL_CATALOG_TAG), ("search", name)]),
+    ]
+    rows: dict[str, dict] = {}
+    try:
+        for linked, params in queries:
+            params = params + [("limit", str(MAX_BUNDLES))]
+            code, found = _get_json(f"{HF_ENDPOINT}/api/models?{urlencode(params)}", token)
+            if code != 200 or not isinstance(found, list):
+                return list(rows.values())[:MAX_BUNDLES], (
+                    "Couldn't search Hugging Face for community builds."
+                )
+            for meta in found:
+                row = _bundle_row(meta, linked) if isinstance(meta, dict) else None
+                if row and row["repo"].lower() not in rows:
+                    rows[row["repo"].lower()] = row
+    except Exception as e:  # noqa: BLE001 - never fail the lookup over this
+        logger.warning(f"hf-lookup: community search failed: {e}")
+        return list(rows.values())[:MAX_BUNDLES], (
+            "Couldn't search Hugging Face for community builds."
+        )
+    return list(rows.values())[:MAX_BUNDLES], None
+
+
+def fetch_tt_cli_matches(repo: str) -> dict:
+    """tt-cli's released-catalog models built from ``repo``, asked of inference-api on
+    the host (tt-cli isn't in this container). Never raises.
+
+    ``available`` is True when tt-cli answered, False when inference-api says it
+    isn't installed, and None when that couldn't be found out.
+    """
+    url = f"{backend_config.tt_inference_api_url.rstrip('/')}/tt-cli/catalog"
+    unknown = {"available": None, "models": []}
+    try:
+        resp = requests.get(url, params={"repo": repo}, timeout=TT_CLI_TIMEOUT_S)
+        if resp.status_code == 404:  # an older inference-api without the endpoint
+            return unknown
+        resp.raise_for_status()
+        body = resp.json()
+    except Exception as e:  # noqa: BLE001 - tt-cli is a hint; never fail the lookup
+        logger.warning(f"hf-lookup: could not ask inference-api about tt-cli: {e}")
+        return unknown
+    if not isinstance(body, dict):
+        return unknown
+    models = body.get("models")
+    available = body.get("available")
+    return {
+        "available": available if available in (True, False) else None,
+        "models": [m for m in models if isinstance(m, dict)] if isinstance(models, list) else [],
+    }
+
+
+def _community_repo(row: dict) -> str | None:
+    """The bundle repo a community catalog row deploys, from its model id."""
+    from shared_config.community_model_config import (
+        is_community_model_id,
+        parse_community_model_id,
+    )
+
+    model_id = row.get("id")
+    if row.get("source") != "community" or not is_community_model_id(model_id):
+        return None
+    return parse_community_model_id(model_id)[0]
 
 
 class _TooLarge(Exception):
@@ -226,6 +328,11 @@ def fetch_hf_facts(repo: str, token: str | None) -> dict:
         return facts
 
     facts["exists"] = True
+    # How the Hub spells the id (a pasted `qwen/qwen3-32b` is `Qwen/Qwen3-32B`).
+    # Used inside the lookup only; lookup() takes it out of the answer.
+    canonical = meta.get("id")
+    if isinstance(canonical, str) and _valid_repo(canonical):
+        facts["canonical_repo"] = canonical
     facts["gated"] = meta.get("gated") not in (False, None)
     facts["size_bytes"] = _size_bytes(meta)
     facts["pipeline_tag"] = _text(meta.get("pipeline_tag"))
@@ -277,11 +384,39 @@ def clear_cache() -> None:
         _cache.clear()
 
 
+def _board_fit(fits, boards: list[str], current_board, vllm: bool | None) -> bool | None:
+    if fits is None or not boards:
+        return None
+    try:
+        return fits(boards, current_board, vllm)
+    except Exception as e:  # noqa: BLE001 - a fit is a hint, never worth failing over
+        logger.warning(f"hf-lookup: could not judge board fit: {e}")
+        return None
+
+
+# tt-cli's rule: a copy in this org (tt-model-manager's `verify` makes those) or a
+# bundle in the curated catalog, case-insensitively.
+VERIFIED_ORG = "tenstorrent"
+
+
+def _verified(repos: list[str]) -> dict[str, bool]:
+    """Whether tt-cli treats each bundle as verified, keyed by lowercased repo."""
+    from shared_config.community_model_config import verified_bundle_repos
+
+    curated = verified_bundle_repos()
+    return {
+        repo.lower(): repo.split("/", 1)[0].lower() == VERIFIED_ORG
+        or repo.lower() in curated
+        for repo in repos
+    }
+
+
 async def lookup(
     text,
     catalog_rows: Callable[[], list[dict]],
     token: str | None,
     deadline_s: float = LOOKUP_DEADLINE_S,
+    fits: Callable[[list[str], str | None, bool | None], bool | None] | None = None,
 ) -> tuple[int, dict]:
     """HTTP status and body for ``GET hf-lookup/?repo=<text>``.
 
@@ -290,15 +425,21 @@ async def lookup(
     wall-clock deadline: the event loop serving every other request never waits on
     them. The token is only passed on to Hugging Face; nothing here puts it in the
     body.
+
+    Beyond the catalog, ``elsewhere`` says how else the model runs on Tenstorrent
+    hardware: tt-cli's released catalog (which may be newer than TT Studio's) and
+    tt-model-manager community bundles on the Hub. ``fits(boards, current_board,
+    vllm)`` judges whether hardware labels fit this board (``vllm`` says whether the
+    model is served by vLLM, None when unknown); None when it can't tell.
     """
     repo = parse_model_input(text)
     if repo is None:
         return 400, {"error": "Paste a Hugging Face model link or an owner/name id."}
 
-    async def matches():
+    async def catalog():
         try:
             rows = await asyncio.wait_for(asyncio.to_thread(catalog_rows), deadline_s)
-            return match_catalog(repo, rows), None
+            return rows, None
         except TimeoutError:
             logger.warning("hf-lookup: listing the catalog timed out")
             return [], "Listing the model catalog took too long."
@@ -316,11 +457,98 @@ async def lookup(
             out["error"] = "Hugging Face took too long to answer. Try again shortly."
             return out
 
-    (found, catalog_error), hf = await asyncio.gather(matches(), facts())
+    async def tt_cli():
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(fetch_tt_cli_matches, repo), deadline_s
+            )
+        except TimeoutError:
+            return {"available": None, "models": []}
+
+    async def bundles(canonical: str, budget: float):
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(fetch_community_bundles, canonical, token),
+                max(budget, 0.1),
+            )
+        except TimeoutError:
+            return [], "Searching Hugging Face for community builds took too long."
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    side = asyncio.gather(catalog(), tt_cli())
+    hf = await facts()
+    # The Hub's base_model filter wants the id as the Hub spells it.
+    canonical = hf.pop("canonical_repo", None) or repo
+    (found_bundles, bundles_error), ((rows, catalog_error), cli) = await asyncio.gather(
+        bundles(canonical, deadline_s - (loop.time() - started)), side
+    )
+    found = match_catalog(repo, rows)
+    current_board = next(
+        (r.get("current_board") for r in rows if r.get("current_board")), None
+    )
+
+    # A bundle TT Studio already offers (verified) is a Deploy match when its card
+    # says it was built from this repo, even if its weights repo is a derivative.
+    # One only named like it may be another model, so it stays a hint below.
+    by_bundle = {}
+    for row in rows:
+        bundle_repo = _community_repo(row)
+        if bundle_repo:
+            by_bundle.setdefault(bundle_repo.lower(), row)
+    seen = {row.get("id") for row in found}
+    others = []
+    for bundle in found_bundles:
+        row = by_bundle.get(bundle["repo"].lower()) if bundle["linked"] else None
+        if row is None:
+            others.append(bundle)
+        elif row.get("id") not in seen:
+            found.append(row)
+            seen.add(row.get("id"))
+    try:
+        verified = await asyncio.to_thread(_verified, [b["repo"] for b in others])
+    except Exception as e:  # noqa: BLE001 - unknown reads as not verified
+        logger.warning(f"hf-lookup: could not read the verified catalog: {e}")
+        verified = {}
+    community = [
+        {
+            **{k: v for k, v in bundle.items() if k != "vllm"},
+            "verified": verified.get(bundle["repo"].lower(), False),
+            "fits": _board_fit(fits, bundle["boards"], current_board, bundle["vllm"]),
+            "serve_command": f"tt serve {bundle['repo']}",
+        }
+        for bundle in others
+    ]
+
+    # The same model in TT Studio's catalog already says everything tt-cli would.
+    official = [r for r in found if r.get("source") != "community"]
+    cli_models = [] if official else [
+        {
+            "name": m.get("name"),
+            "boards": [b for b in m.get("boards") or [] if isinstance(b, str)],
+            "status": m.get("status"),
+            "fits": _board_fit(
+                fits,
+                [b for b in m.get("boards") or [] if isinstance(b, str)],
+                current_board,
+                m.get("vllm") if isinstance(m.get("vllm"), bool) else None,
+            ),
+            "serve_command": f"tt serve {m.get('name')}",
+        }
+        for m in cli["models"]
+        if isinstance(m.get("name"), str)
+    ]
+
     return 200, {
         "repo": repo,
         "hf_url": hf_page_url(repo),
         "matches": found,
         "catalog_error": catalog_error,
         "hf": hf,
+        "elsewhere": {
+            "tt_cli_available": cli["available"],
+            "tt_cli": cli_models,
+            "community": community,
+            "community_error": bundles_error,
+        },
     }

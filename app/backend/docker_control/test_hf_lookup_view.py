@@ -64,6 +64,15 @@ ROWS = [
 FACTS = {"exists": True, "gated": False, "has_access": True, "error": None}
 
 
+@pytest.fixture(autouse=True)
+def _no_other_sources(monkeypatch):
+    """No tt-cli and no community bundles unless a test sets them up."""
+    monkeypatch.setattr(hf_lookup, "fetch_community_bundles", lambda repo, token: ([], None))
+    monkeypatch.setattr(
+        hf_lookup, "fetch_tt_cli_matches", lambda repo: {"available": False, "models": []}
+    )
+
+
 def _get(path):
     view = HfLookupView.as_view()
     return asyncio.run(view(RequestFactory().get(path)))
@@ -104,3 +113,23 @@ def test_containers_view_still_lists_catalog_rows():
         resp = ContainersView.as_view()(RequestFactory().get("/docker/get_containers/"))
     assert resp.status_code == 200
     assert resp.data == ROWS
+
+
+def test_hardware_labels_fit():
+    from docker_control.views import _hardware_labels_fit
+
+    assert _hardware_labels_fit(["p300x2"], "P300x2") is True
+    assert _hardware_labels_fit(["n150", "p300x2"], "P300x2") is True
+    assert _hardware_labels_fit(["n150"], "P300x2") is False
+    assert _hardware_labels_fit(["blackhole_galaxy"], "P300x2") is None
+    assert _hardware_labels_fit(["p300x2"], "unknown") is None
+    assert _hardware_labels_fit([], "P300x2") is None
+
+
+def test_hardware_labels_fit_grants_the_mesh_swap_to_vllm_only():
+    from docker_control.views import _hardware_labels_fit
+
+    # A p150x4 build on a P300x2: vLLM swaps meshes, a tt-dit app doesn't.
+    assert _hardware_labels_fit(["p150x4"], "P300x2", vllm=True) is True
+    assert _hardware_labels_fit(["p150x4"], "P300x2", vllm=False) is False
+    assert _hardware_labels_fit(["p150x4"], "P300x2", vllm=None) is None
