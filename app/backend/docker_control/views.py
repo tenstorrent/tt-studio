@@ -430,10 +430,12 @@ class ContainersView(APIView):
                 "hf_model_id": impl.hf_model_id,
                 "source": launchers.INFERENCE_SERVER,
                 # Facts the catalog cards show: size in billions of parameters,
-                # and whether vLLM can parse tool calls and reasoning for it.
+                # and whether the deployed endpoint parses tool calls and
+                # reasoning. The deploy only enables those parsers on a chat
+                # route, so a /v1/completions base model claims neither.
                 "param_count": impl.param_count,
-                "tool_calling": bool(impl.tool_call_parser),
-                "reasoning": bool(impl.reasoning_parser),
+                "tool_calling": _parses_on_deploy(impl, impl.tool_call_parser),
+                "reasoning": _parses_on_deploy(impl, impl.reasoning_parser),
             })
 
         data.extend(_community_model_entries(current_board))
@@ -473,6 +475,16 @@ class WeightsOnDiskView(View):
 
         body = await asyncio.to_thread(weights_on_disk.weights_by_model)
         return JsonResponse(body)
+
+
+# The route the deploy enables --tool-call-parser / --reasoning-parser on (see
+# the deploy path's service_route check); keep the two in step.
+PARSER_ROUTE = "/v1/chat/completions"
+
+
+def _parses_on_deploy(impl, parser):
+    """Whether a deploy of ``impl`` turns ``parser`` on."""
+    return impl.service_route == PARSER_ROUTE and bool(parser)
 
 
 def _community_model_entries(current_board):
@@ -1146,7 +1158,7 @@ class DeployView(APIView):
                 # base (/v1/completions) models and the rest are left untouched.
                 vllm_override_args = None
                 tool_calling_supported = False
-                if impl.service_route == "/v1/chat/completions":
+                if impl.service_route == PARSER_ROUTE:
                     if impl.tool_call_parser:
                         overrides["enable-auto-tool-choice"] = True
                         overrides["tool-call-parser"] = impl.tool_call_parser
