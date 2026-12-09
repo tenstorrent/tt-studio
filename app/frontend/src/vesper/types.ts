@@ -21,6 +21,12 @@ export interface CatalogModel {
   profile?: string;
   no_page_reason?: string | null;
   source?: string;
+  /** Size in billions of parameters, when the catalog knows it */
+  param_count?: number | null;
+  /** Served with a tool-call parser (function calling works) */
+  tool_calling?: boolean;
+  /** Served with a reasoning parser (thinking comes back separately) */
+  reasoning?: boolean;
 }
 
 /**

@@ -14,6 +14,8 @@ import {
 import type { DeployRequest } from "./hooks/use-deploy-model";
 import type { CatalogCardTag } from "./components/catalog-card";
 import type { CatalogModel, DeploymentItem } from "@/src/vesper/types";
+import type { WeightsOnDisk } from "@/src/vesper/hooks/use-weights-on-disk";
+import { formatBytes } from "@/src/lib/deployProgress";
 import {
   getModelTask,
   getVerification,
@@ -45,6 +47,81 @@ export function applyCatalogFilters(
       (filters.tasks.length === 0 ||
         filters.tasks.includes(getModelTask(model)))
   );
+}
+
+/**
+ * Lowercased letters and digits of `text`, with the positions where a
+ * separator (space, dash, dot...) was taken out: "Llama-3.1" is "llama31" with
+ * seams at 5 and 6.
+ */
+function squash(text: string) {
+  let squashed = "";
+  const seams = new Set<number>();
+  for (const part of text.toLowerCase().split(/[^a-z0-9]+/)) {
+    if (!part) continue;
+    if (squashed) seams.add(squashed.length);
+    squashed += part;
+  }
+  return { squashed, seams };
+}
+
+const isDigit = (c: string | undefined) =>
+  c !== undefined && c >= "0" && c <= "9";
+
+/**
+ * Whether a query word occurs in one field. Separators are ignored, so
+ * "llama3" and "llama-3.1" find Llama-3.1-8B, except that two numbers the
+ * field keeps apart can't run together unless the word separates them too:
+ * "18b" (the "1" of 3.1 and "8b") doesn't find Llama-3.1-8B.
+ */
+function wordInField(word: ReturnType<typeof squash>, field: string) {
+  const { squashed, seams } = squash(field);
+  const n = word.squashed.length;
+  for (
+    let at = squashed.indexOf(word.squashed);
+    at !== -1;
+    at = squashed.indexOf(word.squashed, at + 1)
+  ) {
+    const fused = [...seams].some(
+      (seam) =>
+        seam > at &&
+        seam < at + n &&
+        isDigit(squashed[seam - 1]) &&
+        isDigit(squashed[seam]) &&
+        !word.seams.has(seam - at)
+    );
+    if (!fused) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether a model matches a catalog search: every word of the query must
+ * appear in its name, Hugging Face repo or task (each on its own, so a word
+ * can't straddle two of them), ignoring case and punctuation. "llama 70" and
+ * "llama-3.1-70b" both find Llama-3.1-70B-Instruct.
+ */
+export function matchesCatalogSearch(model: CatalogModel, query: string) {
+  const words = query
+    .split(/\s+/)
+    .map(squash)
+    .filter((word) => word.squashed);
+  if (words.length === 0) return true;
+  const fields = [model.name, model.hf_model_id ?? "", getModelTask(model)];
+  return words.every((word) =>
+    fields.some((field) => wordInField(word, field))
+  );
+}
+
+/** Starred models first, keeping the catalog's order otherwise. */
+export function favoritesFirst(
+  models: CatalogModel[],
+  isFavorite: (id: string) => boolean
+) {
+  return [
+    ...models.filter((m) => isFavorite(m.id)),
+    ...models.filter((m) => !isFavorite(m.id)),
+  ];
 }
 
 /** Models that can run on this board, best supported first. */
@@ -198,8 +275,50 @@ export function getCatalogAction(
  * Tags flagging what to know before deploying a model, from catalog fields
  * only: currently, experimental support on this hardware.
  */
-export function getModelTags(model: CatalogModel): CatalogCardTag[] {
+export function getModelTags(
+  model: CatalogModel,
+  weights?: WeightsOnDisk
+): CatalogCardTag[] {
   const tags: CatalogCardTag[] = [];
+  if (weights?.state === "complete") {
+    tags.push({
+      label: "On disk",
+      variant: "success-subtle",
+      tooltip: `Its weights are already downloaded (${formatBytes(weights.bytes)}), so deploying skips the download.`,
+    });
+  } else if (weights?.state === "partial") {
+    tags.push({
+      label: "Partly downloaded",
+      variant: "info-subtle",
+      tooltip: `${formatBytes(weights.bytes)} of its weights are downloaded. Deploying picks the download up where it stopped.`,
+    });
+  }
+  if (typeof model.param_count === "number" && model.param_count > 0) {
+    tags.push({
+      label: `${model.param_count}B`,
+      tooltip: `About ${model.param_count} billion parameters.`,
+    });
+  } else if (model.param_count === 0) {
+    // the catalog counts whole billions, so a 0.6B model is 0
+    tags.push({
+      label: "<1B",
+      tooltip: "Under a billion parameters.",
+    });
+  }
+  if (model.tool_calling) {
+    tags.push({
+      label: "Tool calling",
+      tooltip:
+        "Served with tool-call parsing, so agents and coding tools can call functions through the OpenAI-compatible API.",
+    });
+  }
+  if (model.reasoning) {
+    tags.push({
+      label: "Reasoning",
+      tooltip:
+        "Thinks before answering; its reasoning comes back separately from the answer.",
+    });
+  }
   if (model.status === "EXPERIMENTAL") {
     tags.push({
       label: "Experimental",
