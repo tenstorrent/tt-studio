@@ -90,6 +90,7 @@ export default function ChatPage() {
         currentId={chat.thread.id}
         onSelect={chat.selectThread}
         onDelete={chat.deleteThread}
+        onRename={chat.renameThread}
         onNewChat={chat.startNewChat}
       />
       <div className="flex-1 min-w-0 h-full flex flex-col">
