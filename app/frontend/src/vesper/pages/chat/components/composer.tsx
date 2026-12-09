@@ -74,7 +74,6 @@ export function Composer({
   streaming,
   allowImages,
   sttModelId,
-  researchMode = false,
   onSend,
   onStop,
 }: {
@@ -85,8 +84,6 @@ export function Composer({
   allowImages: boolean;
   /** A deployed speech-to-text model for voice input, if any */
   sttModelId: string | null;
-  /** Deep research is on: it reads the web, not attachments. */
-  researchMode?: boolean;
   onSend(text: string, files: FileData[]): void;
   onStop(): void;
 }) {
@@ -118,7 +115,7 @@ export function Composer({
     !disabled && !streaming && (text.trim().length > 0 || files.length > 0);
   const submit = () => {
     if (!canSend) return;
-    onSend(text, researchMode ? [] : files);
+    onSend(text, files);
     setText("");
     setFiles([]);
   };
@@ -208,11 +205,9 @@ export function Composer({
             placeholder={
               transcribing
                 ? "Transcribing…"
-                : researchMode && modelName
-                  ? "Ask a research question…"
-                  : modelName
-                    ? `Message ${modelName}…`
-                    : "Deploy a chat model to start chatting"
+                : modelName
+                  ? `Message ${modelName}…`
+                  : "Deploy a chat model to start chatting"
             }
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
@@ -246,11 +241,7 @@ export function Composer({
           />
           <Tooltip
             content={
-              researchMode
-                ? "Deep research reads the web, not attachments"
-                : allowImages
-                  ? "Attach images or text files"
-                  : "Attach text files"
+              allowImages ? "Attach images or text files" : "Attach text files"
             }
           >
             <IconButton
@@ -259,7 +250,7 @@ export function Composer({
               variant="ghost"
               icon={<Add />}
               aria-label="Attach files"
-              disabled={disabled || streaming || researchMode}
+              disabled={disabled || streaming}
               onClick={() => fileRef.current?.click()}
             />
           </Tooltip>

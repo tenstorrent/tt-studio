@@ -17,7 +17,6 @@ import { copyToClipboard } from "@/src/utils/clipboard";
 import { MatrixLoader } from "@/src/vesper/components/matrix-loader";
 import { splitThinking } from "../utils";
 import { Markdown } from "./markdown";
-import { ResearchAnswer } from "./research-answer";
 
 function formatStats(stats: InferenceStats) {
   const parts: string[] = [];
@@ -184,12 +183,10 @@ export function MessageList({
   messages,
   streaming,
   onRegenerate,
-  onResearchFinished,
 }: {
   messages: ChatMessage[];
   streaming: boolean;
   onRegenerate(): void;
-  onResearchFinished(messageId: string, text: string): void;
 }) {
   const endRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -218,14 +215,6 @@ export function MessageList({
         {messages.map((message, i) =>
           message.sender === "user" ? (
             <UserMessage key={message.id ?? i} message={message} />
-          ) : message.researchJobId ? (
-            <ResearchAnswer
-              key={message.id ?? i}
-              messageId={message.id}
-              jobId={message.researchJobId}
-              saved={!!message.text}
-              onFinished={onResearchFinished}
-            />
           ) : (
             <AssistantMessage
               key={message.id ?? i}

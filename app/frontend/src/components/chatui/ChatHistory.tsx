@@ -260,12 +260,7 @@ const ChatHistory: React.FC<ChatHistoryProps> = ({
                       )}
                       <div className="w-full text-left">
                         <StreamingMessage
-                          content={
-                            message.text ||
-                            (message.researchJobId
-                              ? "Deep research report (open this chat in the Chat page to view it)."
-                              : "")
-                          }
+                          content={message.text}
                           isStreamFinished={
                             !isStreaming || // If global streaming stopped
                             reRenderingMessageId === message.id || // If this specific message is being re-rendered
