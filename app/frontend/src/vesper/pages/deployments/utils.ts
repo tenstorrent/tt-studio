@@ -47,23 +47,68 @@ export function applyCatalogFilters(
   );
 }
 
-/** Lowercase words, keeping only letters and digits ("Llama-3.1 8B" -> "llama318b"). */
+/**
+ * Lowercased letters and digits of `text`, with the positions where a
+ * separator (space, dash, dot...) was taken out: "Llama-3.1" is "llama31" with
+ * seams at 5 and 6.
+ */
 function squash(text: string) {
-  return text.toLowerCase().replace(/[^a-z0-9]/g, "");
+  let squashed = "";
+  const seams = new Set<number>();
+  for (const part of text.toLowerCase().split(/[^a-z0-9]+/)) {
+    if (!part) continue;
+    if (squashed) seams.add(squashed.length);
+    squashed += part;
+  }
+  return { squashed, seams };
+}
+
+const isDigit = (c: string | undefined) =>
+  c !== undefined && c >= "0" && c <= "9";
+
+/**
+ * Whether a query word occurs in one field. Separators are ignored, so
+ * "llama3" and "llama-3.1" find Llama-3.1-8B, except that two numbers the
+ * field keeps apart can't run together unless the word separates them too:
+ * "18b" (the "1" of 3.1 and "8b") doesn't find Llama-3.1-8B.
+ */
+function wordInField(word: ReturnType<typeof squash>, field: string) {
+  const { squashed, seams } = squash(field);
+  const n = word.squashed.length;
+  for (
+    let at = squashed.indexOf(word.squashed);
+    at !== -1;
+    at = squashed.indexOf(word.squashed, at + 1)
+  ) {
+    const fused = [...seams].some(
+      (seam) =>
+        seam > at &&
+        seam < at + n &&
+        isDigit(squashed[seam - 1]) &&
+        isDigit(squashed[seam]) &&
+        !word.seams.has(seam - at)
+    );
+    if (!fused) return true;
+  }
+  return false;
 }
 
 /**
  * Whether a model matches a catalog search: every word of the query must
- * appear in its name, Hugging Face repo or task, ignoring case and punctuation,
- * so "llama 70" and "llama-3.1-70b" both find Llama-3.1-70B-Instruct.
+ * appear in its name, Hugging Face repo or task (each on its own, so a word
+ * can't straddle two of them), ignoring case and punctuation. "llama 70" and
+ * "llama-3.1-70b" both find Llama-3.1-70B-Instruct.
  */
 export function matchesCatalogSearch(model: CatalogModel, query: string) {
-  const words = query.split(/\s+/).map(squash).filter(Boolean);
+  const words = query
+    .split(/\s+/)
+    .map(squash)
+    .filter((word) => word.squashed);
   if (words.length === 0) return true;
-  const haystack = squash(
-    [model.name, model.hf_model_id ?? "", getModelTask(model)].join(" ")
+  const fields = [model.name, model.hf_model_id ?? "", getModelTask(model)];
+  return words.every((word) =>
+    fields.some((field) => wordInField(word, field))
   );
-  return words.every((word) => haystack.includes(word));
 }
 
 /** Starred models first, keeping the catalog's order otherwise. */
@@ -234,6 +279,12 @@ export function getModelTags(model: CatalogModel): CatalogCardTag[] {
     tags.push({
       label: `${model.param_count}B`,
       tooltip: `About ${model.param_count} billion parameters.`,
+    });
+  } else if (model.param_count === 0) {
+    // the catalog counts whole billions, so a 0.6B model is 0
+    tags.push({
+      label: "<1B",
+      tooltip: "Under a billion parameters.",
     });
   }
   if (model.tool_calling) {

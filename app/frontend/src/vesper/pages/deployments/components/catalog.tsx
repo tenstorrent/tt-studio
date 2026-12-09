@@ -62,7 +62,7 @@ export function Catalog({
   const [hfLookupOpen, setHfLookupOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
-  const { favorites, isFavorite, toggleFavorite } = useFavoriteModels();
+  const { isFavorite, toggleFavorite } = useFavoriteModels();
 
   const compatible = useMemo(
     () => getCompatibleModels(catalog.data ?? []),
@@ -85,8 +85,12 @@ export function Catalog({
     [compatible, filters, favoritesOnly, query, isFavorite]
   );
   const favoriteCount = useMemo(
-    () => compatible.filter((model) => favorites.includes(model.id)).length,
-    [compatible, favorites]
+    () => compatible.filter((model) => isFavorite(model.id)).length,
+    [compatible, isFavorite]
+  );
+  const catalogIds = useMemo(
+    () => (catalog.data ?? []).map((model) => model.id),
+    [catalog.data]
   );
 
   // a model with a deploy in flight links to its progress instead
@@ -230,7 +234,7 @@ export function Catalog({
                   disabledReason={action.disabledReason}
                   favorite={{
                     on: isFavorite(model.id),
-                    onToggle: () => toggleFavorite(model.id),
+                    onToggle: () => toggleFavorite(model.id, catalogIds),
                   }}
                   onSelect={() =>
                     action.inFlight
