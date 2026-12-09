@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Button } from "@tenstorrent/vesper/button";
 import { IconButton } from "@tenstorrent/vesper/icon-button";
 import { CircleAdd, Ellipses, Search } from "@tenstorrent/vesper/icons";
@@ -9,7 +9,7 @@ import { Menu } from "@tenstorrent/vesper/menu";
 import { TextInput } from "@tenstorrent/vesper/text-input";
 import { Typography } from "@tenstorrent/vesper/typography";
 import { cn } from "@/src/lib/utils";
-import type { ChatThread } from "../use-chat";
+import { MAX_TITLE_LENGTH, type ChatThread } from "../use-chat";
 
 const RECENT_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -18,12 +18,31 @@ function ThreadButton({
   active,
   onSelect,
   onDelete,
+  onRename,
 }: {
   thread: ChatThread;
   active: boolean;
   onSelect(): void;
   onDelete(): void;
+  onRename(title: string): void;
 }) {
+  const [editing, setEditing] = useState(false);
+  const title = thread.title || "New chat";
+
+  if (editing) {
+    return (
+      <li className="flex items-center h-10 px-vesper-1 rounded-vesper-2 bg-vesper-tint-neutral-200">
+        <RenameInput
+          title={title}
+          onDone={(name) => {
+            setEditing(false);
+            if (name !== null && name !== title) onRename(name);
+          }}
+        />
+      </li>
+    );
+  }
+
   return (
     <li
       className={cn(
@@ -36,7 +55,9 @@ function ThreadButton({
       <button
         type="button"
         aria-current={active || undefined}
+        title="Double-click to rename"
         onClick={onSelect}
+        onDoubleClick={() => setEditing(true)}
         className="flex-1 min-w-0 h-10 px-vesper-2 text-left cursor-pointer"
       >
         <Typography
@@ -47,7 +68,7 @@ function ThreadButton({
             active ? "text-vesper-text-primary" : "text-vesper-text-secondary"
           )}
         >
-          {thread.title || "New chat"}
+          {title}
         </Typography>
       </button>
       <Menu
@@ -58,9 +79,55 @@ function ThreadButton({
         aria-label={`Actions for ${thread.title || "chat"}`}
         className="mr-vesper-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
         align="end"
-        items={[{ text: "Delete chat", style: "danger", onSelect: onDelete }]}
+        items={[
+          { text: "Rename chat", onSelect: () => setEditing(true) },
+          { text: "Delete chat", style: "danger", onSelect: onDelete },
+        ]}
       />
     </li>
+  );
+}
+
+/**
+ * Edits a chat's name in place: Enter or leaving the field saves, Escape
+ * cancels. An empty name keeps the old one.
+ */
+function RenameInput({
+  title,
+  onDone,
+}: {
+  title: string;
+  /** The new name, or null when cancelled */
+  onDone(name: string | null): void;
+}) {
+  const [value, setValue] = useState(title);
+  const done = useRef(false);
+  const finish = (name: string | null) => {
+    // Enter saves and then unmounts the field, which blurs it: save once
+    if (done.current) return;
+    done.current = true;
+    onDone(name === null || !name.trim() ? null : name.trim());
+  };
+  return (
+    <TextInput
+      size="sm"
+      autoFocus
+      aria-label="Chat name"
+      value={value}
+      maxLength={MAX_TITLE_LENGTH}
+      onFocus={(e) => e.currentTarget.select()}
+      onChange={(e) => setValue(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          finish(value);
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          finish(null);
+        }
+      }}
+      onBlur={() => finish(value)}
+    />
   );
 }
 
@@ -69,12 +136,14 @@ export function HistoryPanel({
   currentId,
   onSelect,
   onDelete,
+  onRename,
   onNewChat,
 }: {
   threads: ChatThread[];
   currentId: string;
   onSelect(id: string): void;
   onDelete(id: string): void;
+  onRename(id: string, title: string): void;
   onNewChat(): void;
 }) {
   const [query, setQuery] = useState("");
@@ -116,6 +185,7 @@ export function HistoryPanel({
               active={thread.id === currentId}
               onSelect={() => onSelect(thread.id)}
               onDelete={() => onDelete(thread.id)}
+              onRename={(title) => onRename(thread.id, title)}
             />
           ))}
         </ul>

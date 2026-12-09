@@ -13,6 +13,9 @@ import type {
 import { usePersistentState } from "@/src/components/chatui/usePersistentState";
 import { forgetResearch, startResearch, type ResearchDepth } from "./research";
 
+/** Longest name a chat can be given. */
+export const MAX_TITLE_LENGTH = 100;
+
 /** Stored under the same keys as the original chat page, so history carries over. */
 export interface ChatThread {
   id: string;
@@ -241,9 +244,12 @@ export function useChat({
           t.id === thread.id
             ? {
                 ...t,
-                title: t.messages?.length
-                  ? t.title
-                  : text.trim().slice(0, 48) || "New chat",
+                // name a new chat after its first question, unless it was
+                // already renamed
+                title:
+                  t.messages?.length || t.title !== "New chat"
+                    ? t.title
+                    : text.trim().slice(0, 48) || "New chat",
                 messages: history,
                 updatedAt: Date.now(),
               }
@@ -325,6 +331,19 @@ export function useChat({
     [safeThreads, setThreads, setCurrentIndex]
   );
 
+  const renameThread = useCallback(
+    (id: string, title: string) => {
+      const name = title.trim().slice(0, MAX_TITLE_LENGTH);
+      if (!name) return;
+      setThreads((prev) =>
+        (Array.isArray(prev) ? prev : []).map((t) =>
+          t.id === id ? { ...t, title: name } : t
+        )
+      );
+    },
+    [setThreads]
+  );
+
   return {
     threads: safeThreads,
     thread,
@@ -336,5 +355,6 @@ export function useChat({
     startNewChat,
     selectThread,
     deleteThread,
+    renameThread,
   };
 }
