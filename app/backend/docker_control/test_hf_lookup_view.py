@@ -104,3 +104,24 @@ def test_containers_view_still_lists_catalog_rows():
         resp = ContainersView.as_view()(RequestFactory().get("/docker/get_containers/"))
     assert resp.status_code == 200
     assert resp.data == ROWS
+
+
+def test_catalog_rows_carry_model_facts():
+    from docker_control import views
+    from shared_config.model_config import model_implmentations
+
+    with (
+        patch.object(views, "detect_board_type", return_value="unknown"),
+        patch.object(views, "_community_model_entries", return_value=[]),
+    ):
+        rows = {row["id"]: row for row in ContainersView.catalog_rows()}
+    assert rows
+    for impl_id, impl in model_implmentations.items():
+        row = rows[impl_id]
+        assert row["param_count"] == impl.param_count
+        assert row["tool_calling"] is bool(impl.tool_call_parser)
+        assert row["reasoning"] is bool(impl.reasoning_parser)
+    # the shipped catalog has models with each fact, so the UI has something to show
+    assert any(r["tool_calling"] for r in rows.values())
+    assert any(r["reasoning"] for r in rows.values())
+    assert any(isinstance(r["param_count"], int) for r in rows.values())

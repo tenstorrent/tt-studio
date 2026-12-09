@@ -429,6 +429,11 @@ class ContainersView(APIView):
                 # Lets the UI pre-flight the HF gate before attempting a deploy.
                 "hf_model_id": impl.hf_model_id,
                 "source": launchers.INFERENCE_SERVER,
+                # Facts the catalog cards show: size in billions of parameters,
+                # and whether vLLM can parse tool calls and reasoning for it.
+                "param_count": impl.param_count,
+                "tool_calling": bool(impl.tool_call_parser),
+                "reasoning": bool(impl.reasoning_parser),
             })
 
         data.extend(_community_model_entries(current_board))

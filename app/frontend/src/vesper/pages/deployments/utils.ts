@@ -47,6 +47,36 @@ export function applyCatalogFilters(
   );
 }
 
+/** Lowercase words, keeping only letters and digits ("Llama-3.1 8B" -> "llama318b"). */
+function squash(text: string) {
+  return text.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/**
+ * Whether a model matches a catalog search: every word of the query must
+ * appear in its name, Hugging Face repo or task, ignoring case and punctuation,
+ * so "llama 70" and "llama-3.1-70b" both find Llama-3.1-70B-Instruct.
+ */
+export function matchesCatalogSearch(model: CatalogModel, query: string) {
+  const words = query.split(/\s+/).map(squash).filter(Boolean);
+  if (words.length === 0) return true;
+  const haystack = squash(
+    [model.name, model.hf_model_id ?? "", getModelTask(model)].join(" ")
+  );
+  return words.every((word) => haystack.includes(word));
+}
+
+/** Starred models first, keeping the catalog's order otherwise. */
+export function favoritesFirst(
+  models: CatalogModel[],
+  isFavorite: (id: string) => boolean
+) {
+  return [
+    ...models.filter((m) => isFavorite(m.id)),
+    ...models.filter((m) => !isFavorite(m.id)),
+  ];
+}
+
 /** Models that can run on this board, best supported first. */
 export function getCompatibleModels(catalog: CatalogModel[]) {
   const STATUS_ORDER: Record<string, number> = {
@@ -200,6 +230,26 @@ export function getCatalogAction(
  */
 export function getModelTags(model: CatalogModel): CatalogCardTag[] {
   const tags: CatalogCardTag[] = [];
+  if (typeof model.param_count === "number" && model.param_count > 0) {
+    tags.push({
+      label: `${model.param_count}B`,
+      tooltip: `About ${model.param_count} billion parameters.`,
+    });
+  }
+  if (model.tool_calling) {
+    tags.push({
+      label: "Tool calling",
+      tooltip:
+        "Served with tool-call parsing, so agents and coding tools can call functions through the OpenAI-compatible API.",
+    });
+  }
+  if (model.reasoning) {
+    tags.push({
+      label: "Reasoning",
+      tooltip:
+        "Thinks before answering; its reasoning comes back separately from the answer.",
+    });
+  }
   if (model.status === "EXPERIMENTAL") {
     tags.push({
       label: "Experimental",
