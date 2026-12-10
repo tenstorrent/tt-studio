@@ -5,10 +5,17 @@ name: Publish images
 # building on every fresh checkout (tt_setup/image_source.py is the consumer).
 #
 # Publishing is deliberately release-only: a v* tag push or a published GitHub
-# release pushes <vX.Y.Z>, latest, and sha-<12> tags. workflow_dispatch builds
-# everything as a dry run by default; its `push` input allows an explicit ad-hoc
-# publish (sha-<12> of the dispatched ref). Nothing publishes from dev or
-# feature branches automatically.
+# release pushes the release's tag and sha-<12>, plus a channel tag:
+#
+#   vX.Y.Z   (stable) -> vX.Y.Z, latest, sha-<12>
+#   vX.Y.ZbN (beta)   -> vX.Y.ZbN, beta, sha-<12>   (never moves latest)
+#
+# Any other tag, or a tag whose commit is not on main or on the release's own
+# rc-<tag> branch, fails in the check job before anything is built
+# (dev-tools/check_release_tag.py; see dev-docs/release-branches.md).
+# workflow_dispatch builds everything as a dry run by default; its `push` input
+# allows an explicit ad-hoc publish (sha-<12> of the dispatched ref). Nothing
+# publishes from dev or feature branches automatically.
 #
 # Caveat: tags/releases created by another workflow using the default
 # GITHUB_TOKEN do not trigger this workflow (GitHub suppresses recursive
@@ -37,8 +44,46 @@ permissions:
   packages: write
 
 jobs:
+  check:
+    name: Check the release tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the tag check walks main / rc-<tag> history
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Check the release tag and where its commit lives
+        id: check
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          TAG=""
+          case "$GITHUB_REF" in
+            refs/tags/*) TAG="$GITHUB_REF_NAME" ;;
+          esac
+          if [ "${{ github.event_name }}" = "release" ]; then
+            TAG="$RELEASE_TAG"
+          fi
+          if [ -z "$TAG" ]; then
+            # Branch dispatch: not a release, sha-<12> only.
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python -m pip install --quiet packaging
+          python dev-tools/check_release_tag.py "$TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
   build-push:
     name: ${{ matrix.name }}
+    needs: check
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -108,7 +153,8 @@ jobs:
           MATRIX_BUILD_ARGS: ${{ matrix.build_args }}
           CACHE_KIND: ${{ matrix.cache }}
           CACHE_SCOPE: ${{ matrix.cache_scope }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          VERSION: ${{ needs.check.outputs.tag }}
+          PRERELEASE: ${{ needs.check.outputs.prerelease }}
           DISPATCH_PUSH: ${{ inputs.push }}
         run: |
           set -euo pipefail
@@ -117,15 +163,15 @@ jobs:
           # sha-<12> pins an image to its commit; run.py computes the same
           # 12-char prefix from `git rev-parse HEAD` (tt_setup/image_source.py).
           TAGS="${IMG}:sha-${GITHUB_SHA:0:12}"
-          VERSION=""
-          case "$GITHUB_REF" in
-            refs/tags/v*) VERSION="$GITHUB_REF_NAME" ;;
-          esac
-          if [ "${{ github.event_name }}" = "release" ]; then
-            VERSION="$RELEASE_TAG"
-          fi
+          # VERSION is the release tag the check job accepted, empty otherwise.
+          # A beta moves `beta`, never `latest`: stable installs never pull it.
           if [ -n "$VERSION" ]; then
-            TAGS="$TAGS,${IMG}:${VERSION},${IMG}:latest"
+            if [ "$PRERELEASE" = "true" ]; then
+              CHANNEL=beta
+            else
+              CHANNEL=latest
+            fi
+            TAGS="$TAGS,${IMG}:${VERSION},${IMG}:${CHANNEL}"
           fi
 
           PUSH=true
