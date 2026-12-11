@@ -23,6 +23,10 @@ export interface GuideContext {
   apiKey: string;
   models: GuideModel[];
   activeModel: string;
+  /** The app's own address from the registry (`docs_url`) */
+  docsUrl: string;
+  /** Where the app's own page is served, for an app that declares a port */
+  pageUrl: string | null;
 }
 
 export interface GuideSnippet {
@@ -33,6 +37,8 @@ export interface GuideSnippet {
 }
 
 export interface Guide {
+  /** The modal's title; "Connect <app>" when left out */
+  title?: string;
   intro: string;
   snippets: GuideSnippet[];
 }

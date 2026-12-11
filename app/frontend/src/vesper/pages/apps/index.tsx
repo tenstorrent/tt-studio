@@ -34,6 +34,12 @@ import { useMarketplace } from "./hooks";
 const CARD_GRID =
   "grid grid-cols-[repeat(auto-fill,minmax(19rem,1fr))] gap-vesper-6";
 
+/** Where an app's own page is, as this browser reaches the TT-Studio machine. */
+const appUrl = (app: MarketplaceApp) => {
+  const scheme = window.location.protocol === "https:" ? "https" : "http";
+  return `${scheme}://${window.location.hostname}:${app.host_port}${app.open_path ?? "/"}`;
+};
+
 export default function AppsPage() {
   const {
     apps,
@@ -103,11 +109,6 @@ export default function AppsPage() {
     image: imageModels,
   };
 
-  const appUrl = (app: MarketplaceApp) => {
-    const scheme = window.location.protocol === "https:" ? "https" : "http";
-    return `${scheme}://${window.location.hostname}:${app.host_port}${app.open_path ?? "/"}`;
-  };
-
   const runAction = async (
     app: MarketplaceApp,
     action: (id: string) => Promise<void>
@@ -162,6 +163,8 @@ export default function AppsPage() {
       apiKey: gateway?.master_key || "<your-api-key>",
       models: models.length ? models : [{ name: PLACEHOLDER_MODEL }],
       activeModel,
+      docsUrl: guideApp.docs_url,
+      pageUrl: guideApp.host_port ? appUrl(guideApp) : null,
     });
   }, [guideApp, openaiBase, anthropicBase, gateway, models, activeModel]);
 

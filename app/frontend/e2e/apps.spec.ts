@@ -609,4 +609,77 @@ test.describe("apps marketplace", () => {
       []
     );
   });
+
+  // An app the user installs on the machine and that serves a page of its own:
+  // a guide entry that names its port.
+  const INSTALLED_APP = {
+    ...baseApp,
+    id: "a-service",
+    name: "A Service",
+    tagline: "Installed on the machine.",
+    category: "Code",
+    kind: "guide",
+    status: "guide",
+    docs_url: "https://example.com/a-service",
+    host_port: 8644,
+    open_path: "/",
+  };
+
+  test("an installed app whose page answers can be opened", async ({
+    page,
+  }) => {
+    await page.route("http://localhost:8644/**", (route) =>
+      route.fulfill({ status: 200, contentType: "text/html", body: "ok" })
+    );
+    await openApps(page, { apps: [INSTALLED_APP] });
+    const installed = card(page, "A Service");
+
+    await expect(installed.getByRole("link", { name: "Open" })).toHaveAttribute(
+      "href",
+      "http://localhost:8644/"
+    );
+    await expect(installed.getByText("Running", { exact: true })).toBeVisible();
+    // its guide stays within reach, and nothing here is launched or stopped
+    await expect(
+      installed.getByRole("button", { name: "Set up" })
+    ).toBeVisible();
+    await expect(installed.getByRole("button", { name: "Launch" })).toHaveCount(
+      0
+    );
+    await expect(installed.getByRole("button", { name: /Stop/ })).toHaveCount(
+      0
+    );
+  });
+
+  test("an installed app that isn't there yet offers only its guide", async ({
+    page,
+  }) => {
+    // refused outright, so the result doesn't depend on what the machine
+    // running the suite has on that port
+    await page.route("http://localhost:8644/**", (route) =>
+      route.abort("connectionrefused")
+    );
+    await openApps(page, { apps: [INSTALLED_APP] });
+    const installed = card(page, "A Service");
+
+    await expect(
+      installed.getByText("Setup guide", { exact: true })
+    ).toBeVisible();
+    await expect(installed.getByRole("link", { name: "Open" })).toHaveCount(0);
+    await expect(installed.getByText("isn't reachable")).toHaveCount(0);
+
+    await expect(
+      installed.getByRole("button", { name: "Set up" })
+    ).toBeVisible();
+  });
+
+  test("a guide app with no page of its own keeps Connect and is never probed", async ({
+    page,
+  }) => {
+    await openApps(page);
+    const guide = card(page, "Claude Code");
+
+    await expect(guide.getByRole("button", { name: "Connect" })).toBeVisible();
+    await expect(guide.getByRole("link", { name: "Open" })).toHaveCount(0);
+  });
 });

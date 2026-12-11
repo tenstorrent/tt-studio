@@ -43,7 +43,7 @@ export function GuideModal({
       title={
         <span className="flex items-center gap-vesper-3">
           {shown && <AppLogo app={shown} className="w-9 h-9" />}
-          <span>Connect {shown?.name}</span>
+          <span>{shownGuide?.title ?? `Connect ${shown?.name}`}</span>
         </span>
       }
       description={

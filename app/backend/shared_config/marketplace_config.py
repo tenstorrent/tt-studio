@@ -7,6 +7,8 @@
 Two kinds of app:
   * CONTAINER — TT-Studio launches it and wires it to the LiteLLM gateway.
   * GUIDE     — installed by the user; TT-Studio only shows connection setup.
+                A guide app that serves a page of its own on this machine can
+                name its port, and the card then offers Open once it answers.
 
 Adding an app should be a data change here, not new view code.
 """
@@ -54,7 +56,9 @@ class Upstream(str, Enum):
 
 @dataclass(frozen=True)
 class MarketplaceApp:
-    """One marketplace entry. Container fields are unused for GUIDE apps."""
+    """One marketplace entry. Container fields are unused for GUIDE apps, except
+    `default_host_port` / `open_path`: a guide app sets them when what the user
+    installs serves its own page on the TT-Studio machine."""
 
     id: str
     name: str

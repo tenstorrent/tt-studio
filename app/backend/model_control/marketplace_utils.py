@@ -496,6 +496,11 @@ def serialize_app(app: MarketplaceApp, containers: List[dict]) -> dict:
 
     if app.kind is not AppKind.CONTAINER:
         payload["status"] = "guide"
+        # What the user installed may serve its own page here. Whether it is up
+        # is the browser's to find out (it is the browser that has to reach it),
+        # so this only says where to look.
+        if app.default_host_port:
+            payload.update(host_port=app.default_host_port, open_path=app.open_path)
         return payload
 
     payload["blocked_reason"] = launch_blocked_reason(app)

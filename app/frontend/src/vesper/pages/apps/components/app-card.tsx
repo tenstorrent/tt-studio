@@ -112,7 +112,11 @@ export function AppCard({
   const busy = app.status === "pulling" || app.status === "starting";
   const running = app.status === "running";
   const failed = app.status === "error";
-  const reachable = useAppReachable(running ? url : null);
+  const guide = app.kind === "guide";
+  // A guide app is installed by the user, so nothing but its own page answering
+  // says it is there: the same probe, asked whenever it names a page.
+  const reachable = useAppReachable(running || guide ? url : null);
+  const installed = guide && reachable === "reachable";
   // Only a real decision when at least one matching model is deployed;
   // otherwise native is the only option and asking is pointless.
   const pickers = running
@@ -128,7 +132,7 @@ export function AppCard({
       className={cn(
         "h-full flex flex-col gap-vesper-5 p-vesper-4 rounded-vesper-2 border bg-vesper-background-primary transition-colors duration-vesper-fast",
         // a launched app is the one thing here the user is likely to act on
-        running
+        running || installed
           ? "border-vesper-border-success-base bg-vesper-background-success-subtle"
           : failed
             ? "border-vesper-border-error-subtle"
@@ -145,7 +149,7 @@ export function AppCard({
           >
             {app.name}
           </Typography>
-          <AppStatus status={app.status} />
+          <AppStatus status={installed ? "running" : app.status} />
         </div>
         <Tag size="sm" className="shrink-0">
           {app.category}
@@ -219,16 +223,31 @@ export function AppCard({
           <Connection connection={app.connection} />
         )}
 
-        {app.kind === "guide" ? (
-          <Button
-            type="button"
-            variant="tertiary"
-            className="w-full"
-            iconLeft={<LinkIcon />}
-            onClick={onConnect}
-          >
-            Connect
-          </Button>
+        {guide ? (
+          <div className="flex gap-vesper-2">
+            {installed && (
+              <Button
+                as="a"
+                className="flex-1"
+                href={url ?? "#"}
+                target="_blank"
+                rel="noreferrer"
+                iconRight={<ArrowUpRight />}
+              >
+                Open
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="tertiary"
+              className={installed ? undefined : "w-full"}
+              iconLeft={<LinkIcon />}
+              onClick={onConnect}
+            >
+              {/* an app with a page of its own is set up, not pointed at the gateway */}
+              {url ? "Set up" : "Connect"}
+            </Button>
+          </div>
         ) : running ? (
           <div className="flex gap-vesper-2">
             <Button
