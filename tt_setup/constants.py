@@ -20,7 +20,7 @@ C_CYAN = '\033[0;36m'
 C_WHITE = '\033[0;37m'
 C_BOLD = '\033[1m'
 C_ORANGE = '\033[38;5;208m'
-C_TT_PURPLE = '\033[38;5;99m'
+C_TT_ACCENT = '\033[38;5;74m'  # Tenstorrent teal (nearest 256-colour)
 
 # --- Environment / platform ---
 # The checkout's working directory, or ~/.tt-studio for a pip install
@@ -60,7 +60,33 @@ STOCK_APP_TITLE = "TT Studio"
 LEGACY_ENV_FILE_PATH = os.path.join(TT_STUDIO_ROOT, "app", ".env")
 LEGACY_ENV_BACKUP_PATH = os.path.join(TT_STUDIO_ROOT, "app", ".env-old")
 INFERENCE_API_DIR = os.path.join(TT_STUDIO_ROOT, "inference-api")
-INFERENCE_ARTIFACT_DIR = os.path.join(TT_STUDIO_ROOT, ".artifacts", "tt-inference-server")
+
+
+def _external_path(var_name):
+    """An absolute path from the process environment, or None when unset."""
+    value = os.environ.get(var_name, "").strip()
+    return os.path.abspath(os.path.expanduser(value)) if value else None
+
+
+# Copies of the two artifacts that something else installed and owns.
+# When set, the launcher uses that copy as is and never downloads, upgrades, patches, or removes it.
+#   TT_INFERENCE_SERVER_DIR  - a tt-inference-server checkout (has workflows/, VERSION)
+#   TT_MODEL_MANAGER_PYTHON  - an interpreter that can import tt_kernel (tt-model-manager)
+EXTERNAL_INFERENCE_ARTIFACT_DIR = _external_path("TT_INFERENCE_SERVER_DIR")
+# One that isn't a checkout is ignored, and TT Studio installs its own instead.
+UNUSABLE_INFERENCE_ARTIFACT_DIR = None
+if EXTERNAL_INFERENCE_ARTIFACT_DIR and not os.path.isfile(
+    os.path.join(EXTERNAL_INFERENCE_ARTIFACT_DIR, "workflows", "utils.py")
+):
+    UNUSABLE_INFERENCE_ARTIFACT_DIR, EXTERNAL_INFERENCE_ARTIFACT_DIR = EXTERNAL_INFERENCE_ARTIFACT_DIR, None
+    os.environ.pop("TT_INFERENCE_SERVER_DIR")
+elif EXTERNAL_INFERENCE_ARTIFACT_DIR:
+    # docker compose mounts its logs from this variable, so it must be absolute.
+    os.environ["TT_INFERENCE_SERVER_DIR"] = EXTERNAL_INFERENCE_ARTIFACT_DIR
+EXTERNAL_MODEL_MANAGER_PYTHON = _external_path("TT_MODEL_MANAGER_PYTHON")
+INFERENCE_ARTIFACT_DIR = EXTERNAL_INFERENCE_ARTIFACT_DIR or os.path.join(
+    TT_STUDIO_ROOT, ".artifacts", "tt-inference-server"
+)
 MODEL_MANAGER_ARTIFACT_DIR = os.path.join(TT_STUDIO_ROOT, ".artifacts", "tt-model-manager")
 MODEL_MANAGER_REPO_URL = "https://github.com/tenstorrent/tt-model-manager"
 # Pin used when TT_MODEL_MANAGER_REF is unset. Kept in sync with .env.default.
@@ -68,8 +94,9 @@ MODEL_MANAGER_REPO_URL = "https://github.com/tenstorrent/tt-model-manager"
 # floating ref like "main" is only ever fetched once and then never refreshed.
 # Must be at or after PR #50 (mounts /weight-cache; bundles pointing a weight cache
 # there fail to boot without it) and PR #102, which scopes a serve to the chips its
-# profile needs — community device selection depends on it.
-MODEL_MANAGER_DEFAULT_REF = "f14f5a87b690e3adadfb15633a84978014133c58"
+# profile needs — community device selection depends on it. Matches tt-cli's pin
+# so both serve v6 bundles on the host the same way.
+MODEL_MANAGER_DEFAULT_REF = "d121c509cc703dc14cbafa7cc18ff4be56de0586"
 INFERENCE_ARTIFACT_VERSION = None  # Will be set after get_env_var is defined
 INFERENCE_ARTIFACT_URL = None  # Will be set after get_env_var is defined
 # All host-side runtime logs and PID files live under a single logs/ directory so
@@ -132,6 +159,9 @@ _RC_BUMP_PICKER = "__bump-picker__"
 # marketplace are cleaned up too.
 _CLEANUP_APP_VOLUME_PREFIX = "tt_studio_"
 _CLEANUP_APP_VOLUME_SUFFIX = "_data"
+# Marketplace app containers; keep in sync with CONTAINER_NAME_PREFIX in
+# app/backend/shared_config/marketplace_config.py.
+_APP_CONTAINER_PREFIX = "tt_studio_app_"
 
 # Having this compose label helps identify the containers that belong to the tt_studio stack vs marketplace apps,
 # and it is also used to give the containers mode-independent names in the diagnostics.

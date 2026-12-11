@@ -12,7 +12,9 @@ from tt_setup.services import cleanup_docker_control_service, cleanup_fastapi_se
 from tt_setup.cleanup._resource_ops import (
     _docker_daemon_status,
     _port_owned_by_root,
+    _remove_marketplace_app_containers,
     _remove_tt_studio_network_containers,
+    _stop_bare_metal_servers,
 )
 
 
@@ -36,12 +38,24 @@ def _cleanup_runtime(args, has_docker_access):
 
     if docker_up:
         prepare_docker_socket_path()
+        # Apps need the backend and gateway that are about to go down, so they
+        # stop too (their data volumes stay); models are what --stop preserves.
+        with step("Stopping apps", spinner=False) as s:
+            removed, left = _remove_marketplace_app_containers(has_docker_access)
+            if left:
+                s.fail()
+                s.detail(f"{len(left)} could not be removed: docker rm -f {' '.join(left)}")
+            elif removed:
+                s.detail(f"{removed} stopped")
+            else:
+                s.skip("none running")
         # Plain --stop preserves deployments (summarised in the Preserved panel
         # afterwards); --purge-all removes them first so the later network removal
         # / weight deletion isn't blocked by running processes.
         if full_cleanup:
             with step("Stopping model deployments", spinner=False) as s:
-                removed = _remove_tt_studio_network_containers(has_docker_access)
+                removed = (_remove_tt_studio_network_containers(has_docker_access)
+                           + _stop_bare_metal_servers())
                 s.detail(f"{removed} removed") if removed else s.skip("none running")
 
         # Animated spinner so the ~5s `docker compose down` shows it's working
@@ -83,6 +97,10 @@ def _cleanup_runtime(args, has_docker_access):
     else:
         console.print("[muted]Docker isn't running — stopping host services only "
                       "(no containers to stop).[/muted]")
+        if full_cleanup:  # v6 bundle servers run without docker
+            with step("Stopping model deployments", spinner=False) as s:
+                removed = _stop_bare_metal_servers()
+                s.detail(f"{removed} removed") if removed else s.skip("none running")
 
     # Stopping the legacy root-owned inference process (started via sudo in a
     # prior run) needs sudo. Docker Control is now Compose-managed and has no

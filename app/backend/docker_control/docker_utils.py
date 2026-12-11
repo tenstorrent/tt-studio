@@ -3,9 +3,11 @@
 # SPDX-FileCopyrightText: © 2024 Tenstorrent AI ULC
 
 # docker_control/docker_utils.py
+import contextlib
 import copy
 import json
 import os
+import pickle
 import re
 import signal
 import socket
@@ -18,10 +20,14 @@ from typing import Optional
 import requests
 from board_control.services import SystemResourceService
 from django.core.cache import caches
+from django.core.cache.backends.locmem import LocMemCache
 from shared_config.backend_config import backend_config
 from shared_config.coding_agent_config import has_thinking_toggle, is_coding_agent_eligible
 from shared_config.device_config import DeviceConfigurations
-from shared_config.community_model_config import community_impl_from_deployment
+from shared_config.community_model_config import (
+    community_impl_from_deployment,
+    parse_community_model_id,
+)
 from shared_config.external_model_config import build_external_model_impl
 from shared_config.logger_config import get_logger
 from shared_config.model_config import (
@@ -35,6 +41,10 @@ from shared_config.model_overrides import (
     VLLM_MESH_SPEC_FALLBACK as _VLLM_MESH_SPEC_FALLBACK,
 )
 from shared_config.model_type_config import ModelTypes
+from shared_config.training_volume import (
+    TRAINING_VOLUME_SUBDIR,
+    ensure_training_volume_dir,
+)
 from docker_control.artifact_resolution import (
     resolve_artifact_ref,
     resolve_override_docker_image,
@@ -45,6 +55,7 @@ from docker_control.docker_control_client import (
     is_service_unreachable,
 )
 from docker_control.models import ModelDeployment
+from docker_control.tt_model_client import bare_metal_servers
 
 CONFIG_PATH = Path(backend_config.backend_cache_root).joinpath("tenstorrent", "reset_config.json")
 logger = get_logger(__name__)
@@ -56,28 +67,20 @@ DEPLOYMENT_TIMEOUT_SECONDS = 5 * 60 * 60  # 5 hours
 FASTAPI_BASE_URL = backend_config.tt_inference_api_url
 
 # Shared host-volume subdirectory (under the TT-Studio persistent volume) that
-# training deploys bind-mount via --host-volume. 
-TRAINING_HOST_VOLUME_SUBDIR = "training_volume"
+# training deploys bind-mount via --host-volume.
+TRAINING_HOST_VOLUME_SUBDIR = TRAINING_VOLUME_SUBDIR
 
 
-def get_training_host_volume() -> str:
+def get_training_host_volume(*, strict: bool = False) -> str:
     """
     Host path passed to run.py as --host-volume for training deploys.
     """
-    internal_dir = os.path.join(
-        backend_config.persistent_storage_volume, TRAINING_HOST_VOLUME_SUBDIR
+    ensure_training_volume_dir(
+        backend_config.persistent_storage_volume,
+        host_persistent_storage_volume=backend_config.host_peristent_storage_volume,
+        strict=strict,
+        log=logger,
     )
-    if not os.path.isdir(internal_dir):
-        try:
-            os.makedirs(internal_dir, exist_ok=True)
-            # Dir is created root-owned, but the host user (run.py) and container
-            # (uid 1000) also write here. Sticky world-writable 01777 lets both
-            # write while blocking cross-user deletes.
-            os.chmod(internal_dir, 0o1777)
-        except OSError as e:
-            logger.warning(
-                "Could not create training host-volume dir %s: %s", internal_dir, e
-            )
     return os.path.join(
         backend_config.host_peristent_storage_volume, TRAINING_HOST_VOLUME_SUBDIR
     )
@@ -668,7 +671,7 @@ def run_container(impl, weights_id, device_id=0, host_port=None, use_image_overr
             payload["impl"] = inference_impl
 
         if impl.model_type == ModelTypes.TRAINING:
-            payload["host_volume"] = get_training_host_volume()
+            payload["host_volume"] = get_training_host_volume(strict=True)
         elif host_weights_dir:
             payload["host_weights_dir"] = host_weights_dir
             payload["custom_weights"] = derive_custom_weights_label(host_weights_dir)
@@ -717,9 +720,18 @@ def run_container(impl, weights_id, device_id=0, host_port=None, use_image_overr
 
             if job_id:
                 try:
-                    # Record the full set of chip slots the model occupies but only the primary slot is passed to inference server
+                    from docker_control.chip_allocator import (
+                        ChipSlotAllocator,
+                        _WHOLE_BOARD_MESH_DEVICES,
+                    )
+
+                    # Record the full set of chip slots the model occupies even when only
+                    # device_id=0 was passed (e.g. direct caller or whole-board mesh model).
                     explicit_device_ids = [int(x.strip()) for x in str(device_id).split(",")]
-                    if len(explicit_device_ids) > 1:
+                    if device in _WHOLE_BOARD_MESH_DEVICES:
+                        deployment_device_ids = list(range(ChipSlotAllocator().total_slots))
+                        primary_device_id = 0
+                    elif len(explicit_device_ids) > 1:
                         # Caller passed an explicit multi-slot list — respect it as-is.
                         deployment_device_ids = explicit_device_ids
                     elif chips_required > 1:
@@ -962,6 +974,7 @@ def get_managed_containers():
     # this it never appears in the listing and get_canonical_deployments
     # reconciles its perfectly healthy record to "stopped".
     registered_ids, registered_names = set(), set()
+    community_active = community_known = False
     try:
         for dep in ModelDeployment.objects.filter(status__in=["starting", "running"]):
             if dep.container_id:
@@ -969,8 +982,29 @@ def get_managed_containers():
                 registered_ids.add(dep.container_id[:12])
             if dep.container_name:
                 registered_names.add(dep.container_name)
+            community_active = community_active or bool(dep.community_model_id)
+        # Whatever a community deployment's record says, its server may be alive: a
+        # dead record's is to be re-adopted like a container, and a stopped one's has
+        # to stay visible, since it holds chips the record says are free.
+        community_known = community_active or any(
+            dep.community_model_id for dep in ModelDeployment.objects.all()
+        )
     except Exception as e:
         logger.warning(f"Could not load registered containers: {e}")
+
+    # A v6 community bundle runs on the host, not in a container; listed alongside
+    # them, it is matched to its record like any registered container.
+    # Unlisted, a running one would be reconciled to stopped, so only a record that
+    # is not running may do without the listing.
+    if community_known:
+        try:
+            servers = bare_metal_servers()
+        except requests.RequestException:
+            if community_active:
+                raise
+            servers = []
+        containers_list = containers_list + [_bare_metal_container(s) for s in servers]
+        registered_ids.update(s["id"] for s in servers)  # only TT Studio starts them
 
     managed_containers = []
 
@@ -1029,6 +1063,60 @@ def get_managed_containers():
                 managed_containers.append(container)
 
     return managed_containers
+
+
+# What a host server's listing carries that a container's does not: that it is one, the
+# deploy job that started it, and the chips it holds.
+BARE_METAL_LABEL = "org.tenstorrent.tt-studio.bare-metal"
+BARE_METAL_JOB_LABEL = "org.tenstorrent.tt-studio.job-id"
+BARE_METAL_DEVICES_LABEL = "org.tenstorrent.tt-studio.devices"
+
+
+def _bare_metal_container(server):
+    """A v6 bundle's host server in docker-control's container shape.
+
+    Its port is published on the host, so the backend reaches it the way it reaches
+    inference-api: through host.docker.internal.
+    """
+    port = server["port"]
+    labels = {TT_MODEL_LABEL: server["repo_id"], BARE_METAL_LABEL: "true"}
+    if server.get("job_id"):
+        labels[BARE_METAL_JOB_LABEL] = server["job_id"]
+    if server.get("devices"):
+        labels[BARE_METAL_DEVICES_LABEL] = ",".join(str(d) for d in server["devices"])
+    return {
+        "id": server["id"],
+        "name": server["name"],
+        "status": "running",
+        "image_tags": [],
+        "Config": {"Labels": labels, "Env": []},
+        "NetworkSettings": {
+            "Ports": {f"{port}/tcp": [{"HostIp": "0.0.0.0", "HostPort": str(port)}]},
+            "Networks": {
+                backend_config.docker_bridge_network_name: {
+                    "DNSNames": ["host.docker.internal"]
+                }
+            },
+        },
+    }
+
+
+def unowned_host_servers(servers):
+    """The host servers no deployment record accounts for.
+
+    One is owned by a record that is starting or running, or one that went dead and
+    will be re-adopted, under the server's id or, until the job completes and the
+    record swaps its job id for the server's, the id of the job that started it.
+    """
+    owners = {
+        dep.container_id
+        for dep in ModelDeployment.objects.filter(status__in=["starting", "running", "dead", "exited"])
+        if dep.container_id
+    }
+    return [
+        server for server in servers
+        if server["id"] not in owners and (server.get("job_id") or "") not in owners
+    ]
 
 
 def get_port_mappings(managed_containers):
@@ -1208,27 +1296,59 @@ def _community_model_impl(con_id, con):
     return impl
 
 
-# Health routes a community app may serve, preferred first. Each tt-dit app picks its
-# own (Qwen-Image serves /health, Fish S2 Pro /v1/health) and the manifest does not say.
-_COMMUNITY_HEALTH_ROUTES = ("/health", "/v1/health")
-_community_health_routes = {}  # container id -> route read off its OpenAPI document
+# Health routes a community or externally-registered app may serve, preferred first.
+_COMMUNITY_HEALTH_ROUTES = ("/health", "/v1/health", "/healthz")
+_community_health_routes = {}  # container id -> the route found for it
+# A route that answers either of these is not there: a missing path, or one that is
+# not a GET. Anything else (200, a 503 while warming, a 401) is a route that exists.
+_HEALTH_ROUTE_ABSENT = (404, 405)
+
+
+def _openapi_health_route(base):
+    """The first candidate route the app's OpenAPI document lists, or None when the
+    document is missing, unreachable or names none of them."""
+    try:
+        response = requests.get(f"http://{base}/openapi.json", timeout=2)
+        paths = response.json().get("paths")
+    except (requests.RequestException, ValueError, AttributeError):
+        return None
+    return next((r for r in _COMMUNITY_HEALTH_ROUTES if r in (paths or {})), None)
+
+
+def _probe_health_route(base):
+    """``(route, answered)``: the first candidate route the app serves, found by asking.
+
+    For an app that publishes no OpenAPI document, or leaves its health route out of
+    it. ``answered`` is False when a request fails outright, which ends the probe:
+    the app is not listening (yet), and the rest of the candidates would only wait
+    out their own timeouts.
+    """
+    for route in _COMMUNITY_HEALTH_ROUTES:
+        try:
+            status = requests.get(f"http://{base}{route}", timeout=2).status_code
+        except requests.RequestException:
+            return None, False
+        if status not in _HEALTH_ROUTE_ABSENT:
+            return route, True
+    return None, True
 
 
 def _community_health_route(con_id, base):
-    """The health route a community container serves, read once from its OpenAPI.
+    """The health route a community or registered container serves.
 
-    Until the app answers (a model still loading in its lifespan) the default is
-    probed and nothing is cached, so the badge reads "starting" rather than wrong.
+    Read off its OpenAPI document when that names one, else found by trying each
+    candidate, and kept once found. Until the app answers (a model still loading in
+    its lifespan) the default is probed and nothing is kept, so the badge reads
+    "starting" rather than wrong.
     """
     route = _community_health_routes.get(con_id)
     if route:
         return route
-    try:
-        response = requests.get(f"http://{base}/openapi.json", timeout=2)
-        paths = response.json().get("paths")
-    except (requests.RequestException, ValueError):
-        return _COMMUNITY_HEALTH_ROUTES[0]
-    route = next((r for r in _COMMUNITY_HEALTH_ROUTES if r in (paths or {})), None)
+    route = _openapi_health_route(base)
+    if route is None:
+        route, answered = _probe_health_route(base)
+        if route is None and not answered:
+            return _COMMUNITY_HEALTH_ROUTES[0]
     _community_health_routes[con_id] = route or _COMMUNITY_HEALTH_ROUTES[0]
     return _community_health_routes[con_id]
 
@@ -1409,7 +1529,7 @@ def _enrich_container_with_model_impl(con, con_id):
                 except (ValueError, IndexError):
                     pass
         health_route = model_impl.health_route
-        if getattr(model_impl, "is_community", False):
+        if getattr(model_impl, "is_community", False) or getattr(model_impl, "is_external", False):
             health_route = _community_health_route(con_id, f"{hostname}:{actual_port}")
         con["internal_url"] = f"{hostname}:{actual_port}{model_impl.service_route}"
         con["health_url"] = f"{hostname}:{actual_port}{health_route}"
@@ -1549,6 +1669,89 @@ def _readopt_live_containers(live_containers: dict, live_by_name: dict) -> None:
         logger.warning(f"get_canonical_deployments: orphan re-adoption skipped: {e}")
 
 
+def _started_by_job(dep, labels, port):
+    """Whether this stopped community record is the deploy that started a host server.
+
+    By the job id the server records. A server from before it did is matched by its
+    bundle and service port instead.
+    """
+    job_id = labels.get(BARE_METAL_JOB_LABEL)
+    if job_id:
+        return dep.container_id == job_id
+    try:
+        repo_id, _ = parse_community_model_id(dep.community_model_id)
+    except ValueError:
+        return False
+    return repo_id == labels.get(TT_MODEL_LABEL) and dep.port == port
+
+
+def _readopt_cancelled_servers(live_containers: dict) -> None:
+    """Bind a cancelled deploy's record back to its server when that is still running.
+
+    Cancelling a v6 deploy stops its server before the record is marked stopped, so a
+    stopped record whose server is alive means that stop did not take (or the server
+    was started by a version that cancelled in the other order). Left alone, the server
+    holds chips and a port that the record says are free, with nothing in Studio to
+    show for it and so nothing to stop. The record is bound to the server as a
+    completed deploy's is, so the model shows as deployed and can be stopped.
+
+    Best-effort, like _readopt_live_containers: it runs inside every deployments read.
+    """
+    try:
+        servers = {
+            con_id: data for con_id, data in live_containers.items()
+            if (data.get("labels") or {}).get(BARE_METAL_LABEL)
+        }
+        if not servers:
+            return
+        stopped = [
+            dep for dep in ModelDeployment.objects.filter(status="stopped")
+            if dep.community_model_id and getattr(dep, "stopped_by_user", False)
+        ]
+        if not stopped:
+            return
+        claimed = set()
+        for dep in ModelDeployment.objects.filter(status__in=["starting", "running"]):
+            if dep.container_id:
+                claimed.add(dep.container_id)
+                claimed.add(dep.container_id[:12])
+        stopped.sort(key=_readopt_recency_key, reverse=True)
+
+        for con_id, data in servers.items():
+            if con_id in claimed or con_id[:12] in claimed:
+                continue
+            labels = data.get("labels") or {}
+            port = next(
+                (int(key.split("/")[0]) for key in (data.get("port_bindings") or {})
+                 if key.split("/")[0].isdigit()),
+                None,
+            )
+            dep = next((d for d in stopped if _started_by_job(d, labels, port)), None)
+            if dep is None:
+                continue
+            logger.warning(
+                f"Re-adopting {dep.model_name}: its deploy was cancelled but the server "
+                f"{data.get('name')} is still running, so it is listed rather than hidden"
+            )
+            dep.container_id = con_id
+            dep.container_name = data.get("name") or dep.container_name
+            devices = [
+                int(d) for d in (labels.get(BARE_METAL_DEVICES_LABEL) or "").split(",")
+                if d.strip().isdigit()
+            ]
+            if devices:
+                dep.device_ids = devices
+                dep.device_id = devices[0]
+            dep.status = "running"
+            dep.stopped_by_user = False
+            dep.stopped_at = None
+            dep.save()
+            stopped.remove(dep)
+            claimed.add(con_id)
+    except Exception as e:
+        logger.warning(f"get_canonical_deployments: cancelled-server re-adoption skipped: {e}")
+
+
 def _last_known_good_deployments(exc):
     """Canonical view rebuilt from the deploy cache when Docker can't be reached.
 
@@ -1629,6 +1832,7 @@ def get_canonical_deployments():
         )
 
     _readopt_live_containers(live_containers, live_by_name)
+    _readopt_cancelled_servers(live_containers)
 
     try:
         from docker_control.models import ModelDeployment
@@ -1825,6 +2029,49 @@ def serialize_canonical_entry_for_http(entry):
     return out
 
 
+def deploy_cache_lock(cache):
+    """Return the cache's own lock when present, else a no-op context manager."""
+    lock = getattr(cache, "_lock", None)
+    return lock if lock is not None else contextlib.nullcontext()
+
+
+def read_locmem_entry(cache, con_id):
+    """Read and unpickle an entry while the caller holds ``cache._lock``.
+
+    Returns None if the key is missing or expired. Avoids calling ``cache.get()``
+    because ``LocMemCache._lock`` is a non-reentrant ``threading.Lock``.
+    """
+    cache_key = cache.make_and_validate_key(con_id)
+    raw = cache._cache.get(cache_key)
+    if raw is None:
+        return None
+    if cache._has_expired(cache_key):
+        cache._delete(cache_key)
+        return None
+    return pickle.loads(raw)
+
+
+def write_locmem_entry(cache, con_id, entry):
+    """Pickle and store an entry while the caller holds ``cache._lock``.
+
+    Calls ``cache._set()`` directly instead of ``cache.set()`` to avoid
+    deadlocking on ``LocMemCache``'s non-reentrant ``threading.Lock``.
+    """
+    cache_key = cache.make_and_validate_key(con_id)
+    protocol = getattr(cache, "pickle_protocol", pickle.HIGHEST_PROTOCOL)
+    if not isinstance(protocol, int):
+        protocol = pickle.HIGHEST_PROTOCOL
+    cache._set(cache_key, pickle.dumps(entry, protocol), timeout=None)
+
+
+def _merge_probed_fields(entry, existing):
+    """Preserve already-probed metadata across cache refreshes."""
+    if isinstance(existing, dict):
+        for field in ("max_model_len", "cached_model_name"):
+            if field in existing and field not in entry:
+                entry[field] = existing[field]
+
+
 def update_deploy_cache(canonical=None):
     """Materialize get_canonical_deployments() into the LocMemCache.
 
@@ -1835,11 +2082,6 @@ def update_deploy_cache(canonical=None):
         canonical = get_canonical_deployments()
     cache = caches[backend_config.django_deploy_cache_name]
 
-    cached_container_ids = set()
-    for key in cache._cache.keys():
-        clean_key = key.replace(":version:", "")
-        cached_container_ids.add(clean_key)
-
     keepable_ids = {
         con_id for con_id, entry in canonical.items()
         if entry.get("source") == "managed"
@@ -1847,16 +2089,41 @@ def update_deploy_cache(canonical=None):
         and entry.get("internal_url")
     }
 
-    for stale_id in cached_container_ids - keepable_ids:
-        logger.info(f"Removing stopped container from deploy cache: {stale_id}")
-        cache.delete(stale_id)
+    removed_ids = []
+    added_entries = []
+    with deploy_cache_lock(cache):
+        is_locmem = isinstance(cache, LocMemCache)
+        raw_cache = cache._cache if is_locmem else getattr(cache, "_cache", None)
+        cached_container_ids = (
+            {key.replace(":version:", "") for key in list(raw_cache.keys())}
+            if isinstance(raw_cache, dict)
+            else set()
+        )
 
-    for con_id, entry in canonical.items():
-        if con_id not in keepable_ids:
-            continue
-        cache.set(con_id, entry, timeout=None)
+        for stale_id in cached_container_ids - keepable_ids:
+            if is_locmem:
+                cache._delete(cache.make_and_validate_key(stale_id))
+            else:
+                cache.delete(stale_id)
+            removed_ids.append(stale_id)
+
+        for con_id, entry in canonical.items():
+            if con_id not in keepable_ids:
+                continue
+            # Preserve already-probed attributes so healthy models aren't re-queried every 5s
+            existing = read_locmem_entry(cache, con_id) if is_locmem else cache.get(con_id)
+            _merge_probed_fields(entry, existing)
+            if is_locmem:
+                write_locmem_entry(cache, con_id, entry)
+            else:
+                cache.set(con_id, entry, timeout=None)
+            added_entries.append((entry.get("name"), con_id))
+
+    for stale_id in removed_ids:
+        logger.info(f"Removing stopped container from deploy cache: {stale_id}")
+    for name, con_id in added_entries:
         logger.info(
-            f"Added container {entry.get('name')} (ID: {con_id[:12]}) to deploy cache"
+            f"Added container {name} (ID: {con_id[:12]}) to deploy cache"
         )
 
 

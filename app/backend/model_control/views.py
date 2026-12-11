@@ -8,14 +8,18 @@ from pathlib import Path
 from typing import Optional
 import asyncio
 import base64
+import math
 import threading
 import requests
-from PIL import Image
+from PIL import Image, ImageOps
 import io
 import time
 import datetime
 import json
 import jwt
+from collections import deque
+
+from .ocr_tiling import find_content_box, merge_tile_texts, plan_tiles
 
 from rest_framework import status
 from rest_framework.views import APIView
@@ -47,6 +51,7 @@ class IgnoreClientContentNegotiation(DefaultContentNegotiation):
 from .serializers import InferenceSerializer, ModelWeightsSerializer
 from .log_classifier import classify_startup_phase
 from .image_generation import ImageGenerationError, generate_image
+from . import app_keys
 
 
 # Module-level latch: tracks the highest phase + cached state we've ever seen
@@ -131,9 +136,9 @@ from model_control.model_utils import (
     encoded_jwt,
     token_for,
     auth_headers,
+    get_model_name_from_container,
     _vllm_client,
     get_deploy_cache,
-    get_model_name_from_container,
     get_max_tokens_limit,
     messages_to_prompt,
     stream_response_from_external_api,
@@ -167,6 +172,10 @@ CLOUD_SPEECH_RECOGNITION_URL = os.environ.get("CLOUD_SPEECH_RECOGNITION_URL")
 CLOUD_SPEECH_RECOGNITION_AUTH_TOKEN = os.environ.get("CLOUD_SPEECH_RECOGNITION_AUTH_TOKEN")
 CLOUD_STABLE_DIFFUSION_URL = os.environ.get("CLOUD_STABLE_DIFFUSION_URL")
 CLOUD_STABLE_DIFFUSION_AUTH_TOKEN = os.environ.get("CLOUD_STABLE_DIFFUSION_AUTH_TOKEN")
+# An external OCR endpoint, used when a request carries no deploy_id. It must be a
+# full chat/completions URL, e.g. http://host:8100/v1/chat/completions.
+CLOUD_OCR_URL = os.environ.get("CLOUD_OCR_URL")
+CLOUD_OCR_AUTH_TOKEN = os.environ.get("CLOUD_OCR_AUTH_TOKEN")
 
 @method_decorator(csrf_exempt, name="dispatch")
 class InferenceCloudView(View):
@@ -188,12 +197,13 @@ class InferenceView(View):
     async def post(self, request, *args, **kwargs):
         data = json.loads(request.body)
         logger.info(f"InferenceView data:={data}")
-        serializer = InferenceSerializer(data=data)
+        deploy_cache = await asyncio.to_thread(get_deploy_cache)
+        serializer = InferenceSerializer(data=data, context={"deploy_cache": deploy_cache})
         if not serializer.is_valid():
             return JsonResponse(serializer.errors, status=400)
 
         deploy_id = data.pop("deploy_id")
-        deploy = get_deploy_cache()[deploy_id]
+        deploy = deploy_cache[deploy_id]
         # A registered container whose model we could not identify has no known
         # request shape — never guess one at it.
         if getattr(deploy.get("model_impl"), "model_type", None) == ModelTypes.UNKNOWN:
@@ -205,9 +215,9 @@ class InferenceView(View):
         auth_token = token_for(deploy.get("jwt_secret"))
         logger.info(f"internal_url:= {internal_url}")
         logger.info(f"using vllm model:= {deploy['model_impl'].model_name}")
-        data["model"] = deploy.get("cached_model_name") or get_model_name_from_container(
-            deploy["internal_url"], fallback=deploy["model_impl"].hf_model_id, auth_token=auth_token
-        )
+        impl = deploy.get("model_impl")
+        fallback_model = getattr(impl, "hf_model_id", None) or getattr(impl, "model_name", None)
+        data["model"] = deploy.get("cached_model_name") or fallback_model
 
         # Clamp max_tokens to 75% of the model's context window so there is
         # always headroom for input tokens (conversation history, system prompt, etc).
@@ -262,14 +272,13 @@ class AgentView(View):
         deploy_id = data.get("deploy_id", "")
         logger.info(f"Deploy ID: {deploy_id}")
 
-        deploy_cache = get_deploy_cache()
+        deploy_cache = await asyncio.to_thread(get_deploy_cache)
         if deploy_id and deploy_id in deploy_cache:
             deploy = deploy_cache[deploy_id]
             logger.info(f"using vllm model:= {deploy['model_impl'].model_name}")
-            data["model"] = deploy.get("cached_model_name") or get_model_name_from_container(
-                deploy["internal_url"], fallback=deploy["model_impl"].hf_model_id,
-                auth_token=token_for(deploy.get("jwt_secret"))
-            )
+            impl = deploy.get("model_impl")
+            fallback_model = getattr(impl, "hf_model_id", None) or getattr(impl, "model_name", None)
+            data["model"] = deploy.get("cached_model_name") or fallback_model
         else:
             logger.info("No valid deployment found, proceeding with agent-only mode (cloud LLM)")
             data.pop("deploy_id", None)
@@ -1286,6 +1295,259 @@ class SpeechRecognitionInferenceCloudView(APIView):
             self.__class__.__name__,
         )
 
+
+# OCR reads pages through a vision-language model, so it speaks
+# /v1/chat/completions with an image content part rather than having an endpoint
+# of its own. The work this view does is turning uploaded files into that
+# request: orienting and bounding each image, building the data URL, and running
+# the pages in order.
+OCR_DEFAULT_PROMPT = "OCR:"
+OCR_DEFAULT_MAX_TOKENS = 4096
+# The deployment serves PaddleOCR-VL with max_pixels raised to 1536 merged
+# tokens (28*28 pixels each) from the checkpoint's own 1280, which is worth
+# about 4.9 points of character error on a dense page of small print.
+# Downscaling to that same bound here means the model sees the pixels it would
+# anyway, while the upload and the base64 body shrink, and the vision tower
+# stays inside its largest compiled bucket.
+#
+# This has to track the deployment's max_pixels. Sending more just wastes
+# bandwidth, since the processor would shrink it again. Do not raise it on its
+# own: above this the model starts transcribing a page and then transcribing it
+# a second time.
+OCR_MAX_PIXELS = 1536 * 28 * 28
+OCR_PAGE_SEPARATOR = "\n\n---\n\n"
+
+
+def _load_ocr_image(upload) -> Image.Image:
+    """Decode one upload and trim it to the part that has writing on it.
+
+    EXIF orientation is applied rather than ignored: phone photos routinely
+    carry a rotation flag, and a sideways page reads as gibberish.
+
+    The crop is what makes a photo usable. Blank paper costs the same pixels as
+    text, so on a 9 MP photo whose writing filled a third of the frame, cropping
+    was worth 1.7x linear resolution at the same budget and was enough on its own
+    to fix a miscounted repeated line. find_content_box declines when there is no
+    clear margin to remove, which is the right answer for a screenshot or an
+    already-cropped scan.
+    """
+    img = Image.open(upload)
+    img = ImageOps.exif_transpose(img)
+    img = img.convert("RGB")
+
+    box = find_content_box(img)
+    if box is not None:
+        img = img.crop(box)
+    return img
+
+
+def _ocr_image_to_data_url(img: Image.Image, source_type: str = "") -> str:
+    """Encode one image, or one tile of one, as a data URL within the pixel cap.
+
+    Line art and screenshots keep PNG so text edges stay crisp; photographs go
+    to JPEG, where the size saving is large and the artefacts are below what the
+    vision tower resolves.
+    """
+    w, h = img.size
+    if w * h > OCR_MAX_PIXELS:
+        scale = math.sqrt(OCR_MAX_PIXELS / (w * h))
+        img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
+
+    source_type = (source_type or "").lower()
+    fmt = "JPEG" if "jpeg" in source_type or "jpg" in source_type else "PNG"
+    buf = io.BytesIO()
+    img.save(buf, format=fmt, **({"quality": 92} if fmt == "JPEG" else {}))
+    mime = "image/jpeg" if fmt == "JPEG" else "image/png"
+    return f"data:{mime};base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+class OcrInferenceView(APIView):
+    """Read text off one or more uploaded images.
+
+    Multipart rather than JSON on purpose. ``DATA_UPLOAD_MAX_MEMORY_SIZE``
+    defaults to 2.5 MB and applies to a JSON body, which a single phone photo
+    exceeds once base64-encoded; file parts are exempt. It also keeps the
+    base64 encoding server-side, where the MIME type is known.
+
+    ``deploy_id`` targets a deployed model. Omitted (or "null"), the request
+    goes to ``CLOUD_OCR_URL``, matching how the other cloud-capable views
+    behave, which is what allows an external OCR endpoint to be used with no
+    local deployment.
+    """
+
+    def post(self, request, *args, **kwargs):
+        images = request.data.getlist("images") if hasattr(request.data, "getlist") else []
+        if not images:
+            return Response(
+                {"error": "at least one image is required (field name: images)"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        prompt = (request.data.get("prompt") or OCR_DEFAULT_PROMPT).strip() or OCR_DEFAULT_PROMPT
+        try:
+            max_tokens = int(request.data.get("max_tokens") or OCR_DEFAULT_MAX_TOKENS)
+        except (TypeError, ValueError):
+            max_tokens = OCR_DEFAULT_MAX_TOKENS
+
+        deploy_id = request.data.get("deploy_id")
+        if deploy_id in (None, "", "null"):
+            internal_url = CLOUD_OCR_URL
+            if not internal_url:
+                return Response(
+                    {"error": "No deploy_id given and CLOUD_OCR_URL is not configured"},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+            headers = {"Authorization": f"Bearer {CLOUD_OCR_AUTH_TOKEN}"} if CLOUD_OCR_AUTH_TOKEN else {}
+            model_name = os.environ.get("CLOUD_OCR_MODEL_NAME", "")
+        else:
+            cache = get_deploy_cache()
+            deploy = cache.get(deploy_id)
+            if not deploy:
+                return Response(
+                    {"error": f"no deployed model with deploy_id {deploy_id}"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            internal_url = "http://" + deploy["internal_url"]
+            headers = auth_headers(deploy)
+            model_impl = deploy.get("model_impl")
+            model_name = deploy.get("cached_model_name") or get_model_name_from_container(
+                deploy["internal_url"],
+                fallback=getattr(model_impl, "hf_model_id", "") or "",
+                auth_token=token_for(deploy.get("jwt_secret")),
+            )
+            # Keep the request inside what the server will accept.
+            max_model_len = deploy.get("max_model_len")
+            if max_model_len:
+                max_tokens = min(max_tokens, int(max_model_len * 0.75))
+
+        logger.info(
+            f"{self.__class__.__name__}: {len(images)} image(s) -> {internal_url} "
+            f"(model={model_name or 'unset'}, prompt={prompt!r}, max_tokens={max_tokens})"
+        )
+
+        pages = []
+        for index, upload in enumerate(images):
+            filename = getattr(upload, "name", f"image-{index}")
+            source_type = getattr(upload, "content_type", "") or ""
+            try:
+                img = _load_ocr_image(upload)
+            except Exception as exc:  # noqa: BLE001 - a bad upload should not fail the batch
+                logger.warning(f"{self.__class__.__name__}: cannot decode {filename}: {exc}")
+                pages.append({"index": index, "filename": filename, "error": f"unreadable image: {exc}"})
+                continue
+
+            # A page too large for one pass is read in overlapping strips, each
+            # of which fits the model at native resolution. On a handwritten
+            # photo this moved 4 of 8 tracked words to 6 of 8; see ocr_tiling.
+            boxes = plan_tiles(img.size[0], img.size[1], OCR_MAX_PIXELS)
+            # The whole upload keeps one read budget however many strips it
+            # needs, so tiling cannot push a request past nginx's 1200s ceiling.
+            per_tile_read = max(60, 900 // len(boxes))
+
+            tile_texts: list[str] = []
+            finish_reasons: list[str] = []
+            usage_total: dict[str, int] = {}
+
+            for box in boxes:
+                tile = img.crop(box) if len(boxes) > 1 else img
+                try:
+                    data_url = _ocr_image_to_data_url(tile, source_type)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(f"{self.__class__.__name__}: cannot encode {filename}: {exc}")
+                    pages.append(
+                        {"index": index, "filename": filename, "error": f"unreadable image: {exc}"}
+                    )
+                    tile_texts = []
+                    break
+
+                body = {
+                    "temperature": 0,
+                    "max_tokens": max_tokens,
+                    "stream": False,
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "image_url", "image_url": {"url": data_url}},
+                                {"type": "text", "text": prompt},
+                            ],
+                        }
+                    ],
+                }
+                if model_name:
+                    body["model"] = model_name
+
+                try:
+                    # Read timeout sits inside nginx's proxy_read_timeout (1200s); a
+                    # dense page can take a while on the largest vision bucket.
+                    upstream = requests.post(
+                        internal_url, json=body, headers=headers, timeout=(10, per_tile_read)
+                    )
+                    upstream.raise_for_status()
+                except requests.exceptions.Timeout:
+                    return Response(
+                        {"error": "OCR model timed out", "pages": pages},
+                        status=status.HTTP_504_GATEWAY_TIMEOUT,
+                    )
+                except requests.exceptions.HTTPError as exc:
+                    detail = (getattr(exc.response, "text", "") or str(exc))[:500]
+                    code = getattr(exc.response, "status_code", status.HTTP_500_INTERNAL_SERVER_ERROR)
+                    # Prefer the upstream body: a 400 here is usually
+                    # limit-mm-per-prompt or a pixel bound, and the message says which.
+                    return Response({"error": detail, "pages": pages}, status=code)
+                except requests.exceptions.RequestException as exc:
+                    return Response(
+                        {"error": f"cannot reach OCR model: {exc}", "pages": pages},
+                        status=status.HTTP_502_BAD_GATEWAY,
+                    )
+
+                try:
+                    payload = upstream.json()
+                    choice = (payload.get("choices") or [{}])[0]
+                    text = (choice.get("message") or {}).get("content", "") or ""
+                    if not isinstance(text, str):
+                        raise TypeError(f"content is {type(text).__name__}")
+                except (ValueError, AttributeError, IndexError, TypeError) as exc:
+                    logger.warning(f"{self.__class__.__name__}: unreadable model response: {exc}")
+                    return Response(
+                        {"error": f"OCR model returned an unreadable response: {exc}", "pages": pages},
+                        status=status.HTTP_502_BAD_GATEWAY,
+                    )
+                tile_texts.append(text)
+                if choice.get("finish_reason"):
+                    finish_reasons.append(choice["finish_reason"])
+                for key, value in (payload.get("usage") or {}).items():
+                    if isinstance(value, int):
+                        usage_total[key] = usage_total.get(key, 0) + value
+
+            if not tile_texts:
+                # Either the encode failed above (already recorded) or the image
+                # produced no strips at all.
+                continue
+
+            pages.append(
+                {
+                    "index": index,
+                    "filename": filename,
+                    "text": merge_tile_texts(tile_texts),
+                    # Truncation anywhere truncates the page.
+                    "finish_reason": "length" if "length" in finish_reasons else (
+                        finish_reasons[0] if finish_reasons else None
+                    ),
+                    "usage": usage_total or None,
+                    "tiles": len(boxes),
+                }
+            )
+
+        return Response(
+            {
+                "pages": pages,
+                "text": OCR_PAGE_SEPARATOR.join(p["text"] for p in pages if p.get("text")),
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
 class TtsInferenceView(APIView):
     """Text-to-speech inference: supports both OpenAI-style and enqueue-style endpoints."""
     def post(self, request, *args, **kwargs):
@@ -1374,9 +1636,9 @@ class OpenAIAudioSpeechView(APIView):
     hf_model_id -- the same lookup OpenAIEmbeddingsView uses for embeddings.
     """
     def post(self, request, *args, **kwargs):
-        if not _check_upstream_auth(request):
-            return Response({"error": {"message": "Unauthorized"}},
-                            status=status.HTTP_401_UNAUTHORIZED)
+        denied = _gateway_auth_error(request)
+        if denied is not None:
+            return denied
 
         data = request.data
         model_name = data.get("model")
@@ -1440,9 +1702,9 @@ class OpenAIAudioTranscriptionsView(APIView):
     OpenAIEmbeddingsView uses but for audio.
     """
     def post(self, request, *args, **kwargs):
-        if not _check_upstream_auth(request):
-            return Response({"error": {"message": "Unauthorized"}},
-                            status=status.HTTP_401_UNAUTHORIZED)
+        denied = _gateway_auth_error(request)
+        if denied is not None:
+            return denied
 
         _ensure_multipart_content_length(request)
         data = request.data
@@ -1472,6 +1734,65 @@ class OpenAIAudioTranscriptionsView(APIView):
         return post_audio_for_transcription(
             internal_url, file, headers, speech_recognition_options(data), self.__class__.__name__
         )
+
+
+def _bare_metal_log_path(container_id):
+    """The deploy log a v6 bundle's host server writes to; None for a container."""
+    from docker_control.models import ModelDeployment
+    from docker_control.tt_model_client import bare_metal_servers
+
+    deployment = ModelDeployment.objects.filter(container_id=container_id).first()
+    if not (deployment and deployment.community_model_id and deployment.workflow_log_path
+            and os.path.isfile(deployment.workflow_log_path)):
+        return None
+    try:
+        servers = bare_metal_servers()
+    except requests.RequestException:
+        return None
+    if not any(server["id"] == container_id for server in servers):
+        return None
+    return deployment.workflow_log_path
+
+
+def _log_line_type(line):
+    """docker-control-service's classification of a container log line."""
+    upper = line.upper()
+    for kind, words in (("error", ("ERROR", "EXCEPTION", "FAILED", "FATAL")),
+                        ("warning", ("WARNING", "WARN")),
+                        ("event", ("INFO", "STARTED", "LISTENING", "READY"))):
+        if any(word in upper for word in words):
+            return kind
+    return "log"
+
+
+async def _follow_log(container_id, path, tail=100):
+    """The docker log stream's SSE events for a host server's log, until it exits."""
+    from model_control.log_classifier import _is_noise_line
+
+    yield "retry: 1000\n\n"
+    partial, polls = "", 0
+    with open(path, errors="replace") as handle:
+        lines = list(deque(handle, maxlen=tail))
+        while True:
+            for line in lines:
+                if not line.endswith("\n"):
+                    partial += line
+                    continue
+                line, partial = (partial + line).rstrip("\r\n"), ""
+                if line and not _is_noise_line(line):
+                    event = {
+                        "type": _log_line_type(line),
+                        "message": line,
+                        "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "raw": True,
+                    }
+                    yield f"data: {json.dumps(event)}\n\n"
+            await asyncio.sleep(0.5)
+            lines, polls = handle.readlines(), polls + 1
+            if not lines and polls % 10 == 0 and not await asyncio.to_thread(
+                _bare_metal_log_path, container_id
+            ):
+                return
 
 
 class ContainerLogsView(View):
@@ -1546,6 +1867,16 @@ class ContainerLogsView(View):
     async def get(self, request, container_id, *args, **kwargs):
         """Stream logs from a Docker container using Server-Sent Events via docker-control-service"""
         logger.info(f"ContainerLogsView received request for container_id: {container_id}")
+
+        log_path = await asyncio.to_thread(_bare_metal_log_path, container_id)
+        if log_path:
+            response = StreamingHttpResponse(
+                _follow_log(container_id, log_path),
+                content_type="text/event-stream",
+            )
+            response["Cache-Control"] = "no-cache, no-transform"
+            response["X-Accel-Buffering"] = "no"
+            return response
 
         try:
             logger.info("Getting docker-control-service client")
@@ -1996,13 +2327,24 @@ def _resolve_deploy_by_model_name(model_name: str):
     return matches[idx % len(matches)]
 
 
-def _check_upstream_auth(request) -> bool:
-    """Validate the LiteLLM -> backend shared secret. True if authorized."""
-    if not LITELLM_UPSTREAM_KEY:
-        return True
-    auth = request.headers.get("Authorization", "")
-    token = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else ""
-    return token == LITELLM_UPSTREAM_KEY
+def _gateway_auth_error(request) -> Optional[JsonResponse]:
+    """Authorize a request to the OpenAI-compatible endpoint.
+
+    Accepts the LiteLLM -> backend shared secret or a per-app API key (see
+    model_control.app_keys for the policy). Returns None when authorized,
+    otherwise the OpenAI-shaped 401/403/429 response to send back.
+    """
+    denied = app_keys.authorize(
+        app_keys.presented_key(request.headers),
+        LITELLM_UPSTREAM_KEY,
+        app_keys.get_store(),
+    )
+    if denied is None:
+        return None
+    response = JsonResponse(denied.body(), status=denied.status)
+    if denied.retry_after is not None:
+        response["Retry-After"] = str(denied.retry_after)
+    return response
 
 
 @method_decorator(csrf_exempt, name="dispatch")
@@ -2015,8 +2357,10 @@ class OpenAIChatCompletionsView(View):
     """
 
     async def post(self, request, *args, **kwargs):
-        if not _check_upstream_auth(request):
-            return JsonResponse({"error": {"message": "Unauthorized"}}, status=401)
+        # Off the event loop: admitting a key may flush usage to disk.
+        denied = await asyncio.to_thread(_gateway_auth_error, request)
+        if denied is not None:
+            return denied
 
         try:
             data = json.loads(request.body)
@@ -2043,9 +2387,9 @@ class OpenAIChatCompletionsView(View):
 
         internal_url = "http://" + deploy["internal_url"]
         auth_token = token_for(deploy.get("jwt_secret"))
-        data["model"] = deploy.get("cached_model_name") or get_model_name_from_container(
-            deploy["internal_url"], fallback=deploy["model_impl"].hf_model_id, auth_token=auth_token
-        )
+        impl = deploy.get("model_impl")
+        fallback_model = getattr(impl, "hf_model_id", None) or getattr(impl, "model_name", None)
+        data["model"] = deploy.get("cached_model_name") or fallback_model
 
         # Clamp max_tokens to 75% of the context window (same policy as InferenceView).
         raw_limit = deploy.get("max_model_len") or get_max_tokens_limit(
@@ -2099,9 +2443,9 @@ class OpenAIModelsView(APIView):
     """
 
     def get(self, request, *args, **kwargs):
-        if not _check_upstream_auth(request):
-            return Response({"error": {"message": "Unauthorized"}},
-                            status=status.HTTP_401_UNAUTHORIZED)
+        denied = _gateway_auth_error(request)
+        if denied is not None:
+            return denied
         seen = set()
         data = []
         for _, entry in _running_coding_agent_deploys():
@@ -2130,9 +2474,9 @@ class OpenAIEmbeddingsView(APIView):
     """
 
     def post(self, request, *args, **kwargs):
-        if not _check_upstream_auth(request):
-            return Response({"error": {"message": "Unauthorized"}},
-                            status=status.HTTP_401_UNAUTHORIZED)
+        denied = _gateway_auth_error(request)
+        if denied is not None:
+            return denied
 
         data = request.data
         model_name = data.get("model")
@@ -2200,9 +2544,9 @@ class OpenAIImagesGenerationsView(APIView):
     """
 
     def post(self, request, *args, **kwargs):
-        if not _check_upstream_auth(request):
-            return Response({"error": {"message": "Unauthorized"}},
-                            status=status.HTTP_401_UNAUTHORIZED)
+        denied = _gateway_auth_error(request)
+        if denied is not None:
+            return denied
 
         data = request.data
         model_name = data.get("model")
@@ -2334,6 +2678,106 @@ class CodingAgentsView(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+_APP_KEY_CREATE_FIELDS = {"name", "expires_in_days", "rpm_limit"}
+_APP_KEY_UPDATE_FIELDS = {"name", "paused", "rpm_limit"}
+
+
+def _app_key_bad_request(message: str) -> Response:
+    return Response({"error": message}, status=status.HTTP_400_BAD_REQUEST)
+
+
+def _app_key_body(request, allowed: set) -> tuple[Optional[dict], Optional[Response]]:
+    data = request.data
+    if not isinstance(data, dict):
+        return None, _app_key_bad_request("Request body must be a JSON object")
+    unknown = sorted(set(data) - allowed)
+    if unknown:
+        return None, _app_key_bad_request(f"Unknown field(s): {', '.join(unknown)}")
+    return dict(data), None
+
+
+class AppKeysView(APIView):
+    """List (GET) and create (POST) per-app API keys for the OpenAI endpoint.
+
+    Listing never includes secrets; creating returns the new key once.
+    """
+
+    parser_classes = [JSONParser]
+
+    def get(self, request, *args, **kwargs):
+        store = app_keys.get_store()
+        return Response(
+            {
+                "keys": store.list(),
+                "auth_mode": app_keys.auth_mode(LITELLM_UPSTREAM_KEY, store),
+                # The LiteLLM gateway is a separate entry point (its own master
+                # key); app keys don't govern it. Never return the key itself.
+                "litellm_enabled": bool(LITELLM_MASTER_KEY),
+                "gateway_port": LITELLM_PORT,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    def post(self, request, *args, **kwargs):
+        data, error = _app_key_body(request, _APP_KEY_CREATE_FIELDS)
+        if error is not None:
+            return error
+        try:
+            summary, secret = app_keys.get_store().create(
+                data.get("name"),
+                expires_in_days=data.get("expires_in_days"),
+                rpm_limit=data.get("rpm_limit"),
+            )
+        except ValueError as exc:
+            return _app_key_bad_request(str(exc))
+        except OSError as exc:
+            logger.error(f"Couldn't save app key: {exc}")
+            return Response({"error": "Couldn't save the key"},
+                            status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        response = Response({"key": summary, "secret": secret}, status=status.HTTP_201_CREATED)
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class AppKeyDetailView(APIView):
+    """Pause/resume, rename or re-limit (PATCH) and revoke (DELETE) one key."""
+
+    parser_classes = [JSONParser]
+
+    def patch(self, request, key_id, *args, **kwargs):
+        if not app_keys.KEY_ID_RE.match(key_id):
+            return Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
+        data, error = _app_key_body(request, _APP_KEY_UPDATE_FIELDS)
+        if error is not None:
+            return error
+        if not data:
+            return _app_key_bad_request("Nothing to change")
+        try:
+            summary = app_keys.get_store().update(key_id, data)
+        except ValueError as exc:
+            return _app_key_bad_request(str(exc))
+        except OSError as exc:
+            logger.error(f"Couldn't save app key change: {exc}")
+            return Response({"error": "Couldn't save the change"},
+                            status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        if summary is None:
+            return Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
+        return Response({"key": summary}, status=status.HTTP_200_OK)
+
+    def delete(self, request, key_id, *args, **kwargs):
+        if not app_keys.KEY_ID_RE.match(key_id):
+            return Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            removed = app_keys.get_store().revoke(key_id)
+        except OSError as exc:
+            logger.error(f"Couldn't save app key revocation: {exc}")
+            return Response({"error": "Couldn't save the change"},
+                            status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        if not removed:
+            return Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 # App marketplace. Sits beside the coding-agent gateway views because every app

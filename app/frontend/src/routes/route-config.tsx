@@ -18,7 +18,7 @@
  * }
  *
  * Notes:
- * - All routes will automatically be wrapped with MainLayout
+ * - All routes will automatically be wrapped with the shared app Layout
  * - Use the 'condition' property for feature flags or environment-specific routes
  */
 
@@ -40,83 +40,106 @@ const isRagAdminEnabled = import.meta.env.VITE_ENABLE_RAG_ADMIN === "true";
 
 import React from "react";
 import { Navigate } from "react-router-dom";
-import HomePage from "../pages/HomePage";
-import ModelsDeployed from "../pages/ModelsDeployed";
-import RegisterModelPage from "../pages/RegisterModelPage";
-import ChatUI from "../pages/ChatUIPage";
-import RagManagement from "../components/rag/RagManagement";
-import LogsPage from "../pages/LogsPage";
-import ObjectDetectionPage from "../pages/ObjectDetectionPage";
-import FaceRecognitionPage from "../pages/FaceRecognitionPage";
+import HardwarePage from "@/src/vesper/pages/hardware";
+import SettingsPage from "@/src/vesper/pages/settings";
+import DeploymentsPage from "@/src/vesper/pages/deployments";
+import RegisterModelPage from "@/src/vesper/pages/register-model";
+import ChatPage from "@/src/vesper/pages/chat";
+import KnowledgeBasePage from "@/src/vesper/pages/knowledge-base";
+import LogsPage from "@/src/vesper/pages/logs";
+import ObjectDetectionPage from "@/src/vesper/pages/object-detection";
+import FaceRecognitionPage from "@/src/vesper/pages/face-recognition";
 import DeployedHomePage from "../pages/DeployedHomePage";
-import NotFoundPage from "../pages/404Page";
+import NotFoundPage from "@/src/vesper/pages/not-found";
 import RagAdminPage from "../pages/RagAdminPage";
-import ImageGenPage from "../pages/ImageGenPage";
-import VoiceAgentPage from "../pages/VoiceAgentPage";
-import SpeechToTextPage from "../pages/SpeechToTextPage";
-import ApiInfoPage from "../pages/ApiInfoPage";
-import DeploymentHistoryPage from "../pages/DeploymentHistoryPage";
-import TTSPage from "../pages/TTSPage";
-import EmbeddingPage from "../pages/EmbeddingPage";
-import WelcomePage from "../pages/WelcomePage";
+import ImageGenPage from "@/src/vesper/pages/image-generation";
+import VoiceAgentPage from "@/src/vesper/pages/voice-agent";
+import SpeechToTextPage from "@/src/vesper/pages/speech-to-text";
+import OcrPage from "../pages/OcrPage";
+import ApiPage from "@/src/vesper/pages/api";
+import DeploymentHistoryPage from "@/src/vesper/pages/deployment-history";
+import TextToSpeechPage from "@/src/vesper/pages/text-to-speech";
+import EmbeddingPage from "@/src/vesper/pages/embedding";
+import WelcomePage from "@/src/vesper/pages/welcome";
 import WorkflowsPage from "../pages/WorkflowsPage";
 import CanvasPage from "../pages/CanvasPage";
-import VideoGenPage from "../pages/VideoGenPage";
-import TrainingPage from "../pages/TrainingPage";
-import TrainingJobDetailPage from "../pages/TrainingJobDetailPage";
-import AppsPage from "../pages/AppsPage";
+import VideoGenPage from "@/src/vesper/pages/video-generation";
+import FineTuningPage from "@/src/vesper/pages/fine-tuning";
+import FineTuningJobPage from "@/src/vesper/pages/fine-tuning-job";
+import AppsPage from "@/src/vesper/pages/apps";
+import WhatsNewPage from "@/src/vesper/pages/whats-new";
 
 // Define route configuration type
 export interface RouteConfig {
   path: string;
   element: React.ReactNode;
   condition?: boolean;
-  /** When true, the route renders without the MainLayout (no navbar / footer). */
-  bare?: boolean;
+  hideFooter?: boolean;
+  hideHeader?: boolean;
+  hideSidebar?: boolean;
+  title?: string;
 }
+
+// keep these paths as constants so if they get changed, they update in the sidebar automatically
+export const HOMEPAGE_PATH = "/";
+export const DEPLOYMENTS_PATH = "/models-deployed";
+export const DEPLOYMENT_HISTORY_PATH = "/deployment-history";
+export const KNOWLEDGE_BASE_PATH = "/rag-management";
+export const SETTINGS_PATH = "/settings";
+export const WHATS_NEW_PATH = "/whats-new";
+export const REGISTER_MODEL_PATH = "/register-model";
+export const APPS_PATH = "/apps";
 
 // Function to generate routes based on environment variables
 export const getRoutes = (): RouteConfig[] => {
   return [
     {
-      path: "/",
-      element: isDeployedEnabled ? <DeployedHomePage /> : <HomePage />,
+      path: HOMEPAGE_PATH,
+      element: <HardwarePage />,
       condition: true,
+      title: "Hardware",
     },
     {
-      path: "/register-model",
+      path: REGISTER_MODEL_PATH,
       element: <RegisterModelPage />,
       condition: true,
+      title: "Register Model",
     },
     {
-      path: "/models-deployed",
-      element: <ModelsDeployed />,
+      path: DEPLOYMENTS_PATH,
+      element: <DeploymentsPage />,
       condition: true,
+      title: "Deployments",
     },
     {
       path: "/chat",
-      element: <ChatUI />,
+      element: <ChatPage />,
       condition: true,
+      title: "Chat",
     },
     {
-      path: "/rag-management",
-      element: <RagManagement />,
+      path: KNOWLEDGE_BASE_PATH,
+      element: <KnowledgeBasePage />,
       condition: true,
+      title: "Knowledge Base",
     },
     {
       path: "/logs",
       element: <LogsPage />,
       condition: true,
+      title: "Logs",
     },
     {
       path: "/object-detection",
       element: <ObjectDetectionPage />,
       condition: true,
+      title: "Object Detection",
     },
     {
       path: "/face-recognition",
       element: <FaceRecognitionPage />,
       condition: true,
+      title: "Face Recognition",
     },
     {
       path: "/deployed-home",
@@ -132,36 +155,48 @@ export const getRoutes = (): RouteConfig[] => {
       path: "/image-generation",
       element: <ImageGenPage />,
       condition: true,
+      title: "Image Generation",
     },
     {
       path: "/voice-agent",
       element: <VoiceAgentPage />,
       condition: true,
+      title: "Voice Agent",
     },
     {
       path: "/speech-to-text",
       element: <SpeechToTextPage />,
       condition: true,
+      title: "Speech to Text",
+    },
+    {
+      path: "/ocr",
+      element: <OcrPage />,
+      condition: true,
     },
     {
       path: "/api-info/:modelId",
-      element: <ApiInfoPage />,
+      element: <ApiPage />,
       condition: true,
+      title: "API",
     },
     {
-      path: "/deployment-history",
+      path: DEPLOYMENT_HISTORY_PATH,
       element: <DeploymentHistoryPage />,
       condition: true,
+      title: "Deployment History",
     },
     {
       path: "/tts",
-      element: <TTSPage />,
+      element: <TextToSpeechPage />,
       condition: true,
+      title: "Text to Speech",
     },
     {
       path: "/embedding",
       element: <EmbeddingPage />,
       condition: true,
+      title: "Embedding",
     },
     {
       path: "/workflows",
@@ -177,21 +212,24 @@ export const getRoutes = (): RouteConfig[] => {
       path: "/video-generation",
       element: <VideoGenPage />,
       condition: true,
+      title: "Video Generation",
     },
     {
       path: "/training",
-      element: <TrainingPage />,
+      element: <FineTuningPage />,
       condition: true,
+      title: "Fine-tuning",
     },
     {
       path: "/training/:jobId",
-      element: <TrainingJobDetailPage />,
+      element: <FineTuningJobPage />,
       condition: true,
     },
     {
-      path: "/apps",
+      path: APPS_PATH,
       element: <AppsPage />,
       condition: true,
+      title: "Apps",
     },
     {
       // Redirect old voice-pipeline route to voice-agent
@@ -203,7 +241,20 @@ export const getRoutes = (): RouteConfig[] => {
       path: "/welcome",
       element: <WelcomePage />,
       condition: true,
-      bare: true,
+      hideHeader: true,
+      hideSidebar: true,
+    },
+    {
+      path: WHATS_NEW_PATH,
+      element: <WhatsNewPage />,
+      condition: true,
+      title: "What's new",
+    },
+    {
+      path: SETTINGS_PATH,
+      element: <SettingsPage />,
+      condition: true,
+      title: "Settings",
     },
     {
       // catch all for all other routes

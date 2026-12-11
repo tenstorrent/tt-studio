@@ -33,9 +33,10 @@ def _build_args(**overrides):
         add_headers=False, check_headers=False, auto_deploy=None,
         device_id=None, headless=False, browser=False, fix_docker=False, configure_env=False,
         status=False, status_json=False, json_events=False, logs=False, info=False,
-        report_bug=False,
+        logo=None, no_intro=False, report_bug=False,
         install_shortcut=False, accept_terms=False, switch=None,
-        uninstall=False, purge_model=None, stop_model=None,
+        uninstall=False, purge_model=None, stop_model=None, keep_hf_cache=False,
+        all_installs=False,
     )
     defaults.update(overrides)
     return SimpleNamespace(**defaults)
@@ -166,6 +167,17 @@ def _validate_model_name(model):
     raise typer.Exit(1)
 
 
+def _validate_logo_theme(value: Optional[str]) -> Optional[str]:
+    """Typer callback for `--logo`: the theme must be one the renderer knows."""
+    if value is None:
+        return None
+    from tt_setup.logo import THEMES
+    theme = value.strip().lower()
+    if theme not in THEMES:
+        raise typer.BadParameter(f"'{value}' isn't a logo theme. Pick one of: {', '.join(THEMES)}.")
+    return theme
+
+
 def _validate_device_id(value: Optional[str]) -> Optional[str]:
     """Typer callback for `--device-id`. Accepts a single chip slot ("0") or a
     comma-separated list ("0,1") for multi-chip models. Validates format only
@@ -222,8 +234,10 @@ def _entry(
     stop_model: Optional[List[str]] = typer.Option(None, "--stop-model", metavar="MODEL", help="Stop one deployed model and reset the chip(s) it was using; the stack keeps running. Repeatable; bare --stop-model opens an interactive picker.", rich_help_panel="Lifecycle"),
     # ── Reset (--purge-all) ──────────────────────────────────────────────────
     purge_all: bool = typer.Option(False, "--purge-all", help="Stop and wipe everything incl. persistent data and .env.", rich_help_panel="Reset (--purge-all)"),
-    purge_model: Optional[List[str]] = typer.Option(None, "--purge-model", metavar="MODEL", help="Uninstall one model: weights, volume, env, container (image if unshared). Repeatable; bare --purge-model opens an interactive picker.", rich_help_panel="Reset (--purge-all)"),
+    purge_model: Optional[List[str]] = typer.Option(None, "--purge-model", metavar="MODEL", help="Uninstall one model, catalog or community bundle (author/name): weights, volume, env, container (image if unshared). Repeatable; bare --purge-model opens an interactive picker.", rich_help_panel="Reset (--purge-all)"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip the --purge-all / --purge-model confirmation prompt.", rich_help_panel="Reset (--purge-all)"),
+    keep_hf_cache: bool = typer.Option(False, "--keep-hf-cache", help="With --purge-all / --uninstall: leave downloaded Hugging Face model weights in place.", rich_help_panel="Reset (--purge-all)"),
+    all_installs: bool = typer.Option(False, "--all-installs", help="With --purge-all / --uninstall: confirm that removing Docker volumes, images and model containers also affects other TT-Studio installs on this machine, so --yes needs no extra prompt.", rich_help_panel="Reset (--purge-all)"),
     uninstall: bool = typer.Option(False, "--uninstall", help="Full uninstall: run the --purge-all teardown and remove the `tt-studio` shell shortcut.", rich_help_panel="Reset (--purge-all)"),
     # ── Advanced (less-common setup/runtime knobs) ───────────────────────────
     reconfigure: bool = typer.Option(False, "--reconfigure", help="Reset preferences and reconfigure all options.", rich_help_panel="Advanced"),
@@ -246,6 +260,8 @@ def _entry(
     merge_rc_branch: bool = typer.Option(False, "--merge-rc-branch", help="Merge the approved RC PR into main, push the vX.Y.Z tag (publishes GHCR images), and create the GitHub release.", rich_help_panel="Release (maintainers)"),
     # ── Troubleshooting & Info ───────────────────────────────────────────────
     help_env: bool = typer.Option(False, "--help-env", help="Show detailed environment-variables help.", rich_help_panel="Troubleshooting & Info"),
+    logo: Optional[str] = typer.Option(None, "--logo", metavar="[teal|mint|purple]", help="Spin the Tenstorrent logo in 3D ASCII until Ctrl-C (bare flag: teal).", rich_help_panel="Troubleshooting & Info", callback=_validate_logo_theme),
+    no_intro: bool = typer.Option(False, "--no-intro", help="Skip the spinning-logo welcome at startup (or set TT_STUDIO_NO_INTRO=1).", rich_help_panel="Troubleshooting & Info"),
     report_bug: bool = typer.Option(False, "--report-bug", help="Collect a diagnostics bundle and draft a support email (support@tenstorrent.com).", rich_help_panel="Troubleshooting & Info"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show full per-phase output instead of the calm summary.", rich_help_panel="Troubleshooting & Info"),
     no_clear: bool = typer.Option(False, "--no-clear", help="Keep the terminal's contents and show full startup detail (don't clear the screen).", rich_help_panel="Troubleshooting & Info"),
@@ -295,10 +311,11 @@ def _entry(
         add_headers=add_headers, check_headers=check_headers, auto_deploy=auto_deploy,
         device_id=device_id, headless=headless, browser=browser, fix_docker=fix_docker,
         configure_env=configure_env, status=status, status_json=status_json,
-        json_events=json_events, logs=logs, info=info, report_bug=report_bug,
-        install_shortcut=install_shortcut, accept_terms=accept_terms,
-        switch=switch, uninstall=uninstall, purge_model=list(purge_model or []),
-        stop_model=list(stop_model or []),
+        json_events=json_events, logs=logs, info=info, logo=logo, no_intro=no_intro,
+        report_bug=report_bug, install_shortcut=install_shortcut,
+        accept_terms=accept_terms, switch=switch, uninstall=uninstall,
+        purge_model=list(purge_model or []), stop_model=list(stop_model or []),
+        keep_hf_cache=keep_hf_cache, all_installs=all_installs,
         make_rc_branch=make_rc_branch, update_rc_branch=update_rc_branch,
         merge_rc_branch=merge_rc_branch,
     )
@@ -341,6 +358,7 @@ _BARE_FLAG_SENTINELS = {
     "--purge-model": _PURGE_MODEL_PICKER,
     "--stop-model": _PURGE_MODEL_PICKER,
     "--make-rc-branch": _RC_BUMP_PICKER,
+    "--logo": "teal",
 }
 
 

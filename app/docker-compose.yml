@@ -97,16 +97,22 @@ services:
       - RAG_RERANK_FLOOR=${RAG_RERANK_FLOOR:-2}
       - RAG_CHUNK_SIZE=${RAG_CHUNK_SIZE:-750}
       - RAG_CHUNK_OVERLAP=${RAG_CHUNK_OVERLAP:-100}
+      - HARDWARE_HISTORY_INTERVAL_S=${HARDWARE_HISTORY_INTERVAL_S:-10}
       - TT_STUDIO_ROOT
       - HOST_PERSISTENT_STORAGE_VOLUME
       - INTERNAL_PERSISTENT_STORAGE_VOLUME
       - BACKEND_API_HOSTNAME
       - JWT_SECRET
       - HF_TOKEN
+      - HF_ENDPOINT
       - TTS_API_KEY
       - TAVILY_API_KEY
       - TT_INFERENCE_ARTIFACT_BRANCH
       - TT_INFERENCE_ARTIFACT_VERSION
+      # What's new page: the news feed (empty turns it off), and the running
+      # release tag so newer TT-Studio releases can be flagged
+      - TT_NEWS_FEED_URL
+      - VITE_APP_VERSION
       - CLOUD_CHAT_UI_URL
       - CLOUD_CHAT_UI_AUTH_TOKEN
       - CLOUD_YOLOV4_API_URL
@@ -137,8 +143,9 @@ services:
       - ${HOST_PERSISTENT_STORAGE_VOLUME}:${INTERNAL_PERSISTENT_STORAGE_VOLUME}
       # Mount the local api directory for live code changes
       - ./backend:/backend
-      # Mount tt-inference-server workflow logs for viewing deployment logs
-      - ${TT_STUDIO_ROOT}/.artifacts/tt-inference-server/workflow_logs:${TT_STUDIO_ROOT}/.artifacts/tt-inference-server/workflow_logs:ro
+      # Mount tt-inference-server workflow logs for viewing deployment logs. A copy
+      # at TT_INFERENCE_SERVER_DIR writes them there; the backend reads one path.
+      - ${TT_INFERENCE_SERVER_DIR:-${TT_STUDIO_ROOT}/.artifacts/tt-inference-server}/workflow_logs:${TT_STUDIO_ROOT}/.artifacts/tt-inference-server/workflow_logs:ro
       # Per-model artifact refs (e.g. Qwen3.5-9B) write logs under .artifacts/refs/<ref>/
       - ${TT_STUDIO_ROOT}/.artifacts/refs:${TT_STUDIO_ROOT}/.artifacts/refs:ro
       # Mount logs/model_run_logs/ directory so the backend can read per-deployment logs

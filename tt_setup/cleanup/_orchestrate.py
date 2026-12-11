@@ -5,6 +5,7 @@
 teardown and (for --purge-all) wipe persistent state."""
 
 import os
+import sys
 from rich.table import Table
 from tt_setup import install_mode
 from tt_setup.constants import *
@@ -21,6 +22,7 @@ from tt_setup.cleanup._runtime import _cleanup_runtime
 from tt_setup.cleanup._resource_ops import (
     _container_pycache_dirs,
     _docker_reclaimable_bytes,
+    _docker_shared_inventory,
     _deployed_model_names,
     _docker_daemon_status,
     _format_bytes,
@@ -39,17 +41,20 @@ from tt_setup.cleanup._resource_ops import (
 def _print_preserved_summary(has_docker_access):
     """Panel summarising what a plain --stop leaves in place, with a clear
     next-step for wiping it — so users aren't left guessing what survived."""
-    if _docker_daemon_status() in ("down", "missing"):
+    # v6 community bundles run on the host, so they keep serving whether or not
+    # Docker is up: ask first, and only fall back to "Docker not running" when
+    # nothing else is found.
+    docker_down = _docker_daemon_status() in ("down", "missing")
+    names = _deployed_model_names(False if docker_down else has_docker_access)
+    if names:
+        more = "…" if len(names) > 1 else ""
+        models = f"[accent]{len(names)} still running[/accent][muted] · {names[0]}{more}[/muted]"
+    elif docker_down:
         models = "[muted]none (Docker not running)[/muted]"
+    elif names is None:
+        models = "[muted]left running (not checked)[/muted]"
     else:
-        names = _deployed_model_names(has_docker_access)
-        if names is None:
-            models = "[muted]left running (not checked)[/muted]"
-        elif not names:
-            models = "[muted]none running[/muted]"
-        else:
-            more = "…" if len(names) > 1 else ""
-            models = f"[accent]{len(names)} still running[/accent][muted] · {names[0]}{more}[/muted]"
+        models = "[muted]none running[/muted]"
 
     rows = [
         ("Model deployments", models),
@@ -152,16 +157,52 @@ def cleanup_resources(args):
 
     # Weights TT Studio downloaded into the host HuggingFace cache (--host-hf-cache).
     # Scoped to catalog models so we don't touch the user's other cached models.
-    hf_models = _hf_cache_model_dirs()
+    # --keep-hf-cache leaves them alone (and out of the reclaim total).
+    keep_hf_cache = bool(getattr(args, "keep_hf_cache", False))
+    hf_models = [] if keep_hf_cache else _hf_cache_model_dirs()
     hf_bytes = sum(size for _, _, size in hf_models)
 
     total_bytes = host_bytes + sum(docker_sizes.values()) + hf_bytes
+
+    # Docker volumes, images and model containers are machine-wide: nothing on
+    # them says which TT-Studio checkout made them, and every checkout uses the
+    # same names. Removing them reaches the other installs on this machine too, so
+    # --yes alone is not consent for that part (--all-installs is).
+    shared = _docker_shared_inventory(has_docker_access)
+    shared_present = sum(shared.values()) > 0
+    all_installs = bool(getattr(args, "all_installs", False))
+    needs_ack = shared_present and not all_installs
 
     # --- Danger header ---
     danger_lines = [
         "Resets TT Studio to a fresh-clone state.",
         "[bold]Everything below is permanently deleted — this cannot be undone.[/bold]",
     ]
+    if shared_present:
+        parts = [f"{n} {what}" for n, what in (
+            (shared["model_volumes"], "model volume(s)"),
+            (shared["app_volumes"], "app volume(s)"),
+            (shared["images"], "image(s)"),
+            (shared["deployments"], "running model container(s)"),
+        ) if n]
+        shared_bytes = (docker_sizes.get("model_volumes", 0)
+                        + docker_sizes.get("app_volumes", 0) + docker_sizes.get("images", 0))
+        size = f" ≈ {_format_bytes(shared_bytes)}" if shared_bytes > 0 else ""
+        danger_lines += [
+            "",
+            "[bold]Docker objects are shared by every TT-Studio install on this machine.[/bold]",
+            f"This also affects other TT-Studio installs on this machine: {', '.join(parts)}{size}.",
+        ]
+        if needs_ack and assume_yes:
+            danger_lines.append(
+                "[bold]--yes alone does not cover that[/bold] — you will be asked to confirm; "
+                "pass [accent]--all-installs[/accent] to confirm it up front (scripts).")
+        elif all_installs:
+            danger_lines.append("[muted]--all-installs: removing them on purpose.[/muted]")
+    if docker_sizes.get("anon_volumes", 0) > 0:
+        danger_lines.append(
+            "[muted]Dangling anonymous Docker volumes are pruned machine-wide too "
+            "(any project's, not only TT Studio's).[/muted]")
     if getattr(args, "uninstall", False):
         if install_mode.is_pip_install():
             danger_lines.append(f"Also deletes the TT Studio install folder {TT_STUDIO_ROOT}.")
@@ -215,6 +256,8 @@ def cleanup_resources(args):
         for repo_id, _path, size in hf_models:
             hf.add_row("🤗", repo_id, _format_bytes(size) if size > 0 else "—", "downloaded model weights")
         console.print(hf)
+    elif keep_hf_cache:
+        console.print("  [muted]kept (--keep-hf-cache)[/muted]")
     else:
         console.print("  [muted]none found[/muted]")
 
@@ -228,7 +271,21 @@ def cleanup_resources(args):
     else:
         console.print("\n[error]This cannot be undone.[/error]")
 
-    if not _confirm_purge(assume_yes, "Proceed with full reset?"):
+    if needs_ack and assume_yes and not sys.stdin.isatty():
+        console.print()
+        console.print(notice_panel(
+            "[bold]🛑 --yes alone isn't enough here — nothing was deleted[/bold]",
+            ["This would also remove Docker volumes, images and model containers that "
+             "other TT-Studio installs on this machine may be using, and there is no "
+             "terminal to ask on.",
+             f"Re-run with [accent]{LAUNCH_CMD} --purge-all --yes --all-installs[/accent] "
+             "if that is what you want."],
+            border_style="error",
+        ))
+        return False
+    prompt = ("Proceed with full reset, including Docker objects other installs here may use?"
+              if needs_ack else "Proceed with full reset?")
+    if not _confirm_purge(assume_yes and not needs_ack, prompt):
         return False
 
     console.print("\n[bold]🧹 Cleaning up TT Studio[/bold]")

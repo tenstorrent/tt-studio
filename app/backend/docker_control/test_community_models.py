@@ -13,6 +13,8 @@ send a community model down the inference-server path or lose its profile.
 import unittest
 from unittest.mock import patch
 
+from docker_control.test_deploy_reservation import IsolatedStoreTestCase
+
 from shared_config.community_model_config import (
     CommunityModelImpl,
     arch_for_board,
@@ -514,6 +516,176 @@ class CommunityHealthRouteTests(unittest.TestCase):
         route, _ = self._route("c4", error=requests.ConnectionError("refused"))
         self.assertEqual(route, "/health")
         self.assertNotIn("c4", self.docker_utils._community_health_routes)
+
+    def test_healthz_is_found_when_it_is_the_only_route(self):
+        route, _ = self._route("c5", {"paths": {"/healthz": {}, "/generate": {}}})
+        self.assertEqual(route, "/healthz")
+
+    def test_a_registered_dit_video_server_uses_v1_health(self):
+        # tt-dit's LTX video server: /health 404s, /v1/health and /healthz answer.
+        paths = {"/v1/health": {}, "/healthz": {}, "/v1/videos/generations": {}}
+        route, _ = self._route("c6", {"paths": paths})
+        self.assertEqual(route, "/v1/health")
+
+
+class _FakeApp:
+    """A real local server for health probing. ``routes`` maps a path to a status
+    code, or to a dict served as a 200 JSON body; any other path is a 404, as on a
+    server that publishes no /openapi.json."""
+
+    def __init__(self, routes):
+        import http.server
+        import json
+        import threading
+
+        self.requests = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                outer.requests.append(self.path)
+                answer = routes.get(self.path, 404)
+                status = 200 if isinstance(answer, dict) else answer
+                body = json.dumps(answer if isinstance(answer, dict) else {}).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base = f"127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class HealthRouteProbeTests(unittest.TestCase):
+    """An externally registered server need not publish /openapi.json; the health
+    route is then found by trying the candidates (/health, /v1/health, /healthz)."""
+
+    def setUp(self):
+        from docker_control import docker_utils
+
+        self.docker_utils = docker_utils
+        docker_utils._community_health_routes.clear()
+
+    def _route(self, con_id, routes):
+        with _FakeApp(routes) as app:
+            return self.docker_utils._community_health_route(con_id, app.base), app
+
+    def test_a_v1_health_server_without_openapi_is_probed_there(self):
+        route, _ = self._route("p1", {"/v1/health": {}, "/healthz": {}})
+        self.assertEqual(route, "/v1/health")
+
+    def test_a_healthz_only_server_without_openapi_is_probed_there(self):
+        route, _ = self._route("p2", {"/healthz": {}})
+        self.assertEqual(route, "/healthz")
+
+    def test_plain_health_is_preferred_among_the_probed_routes(self):
+        route, _ = self._route("p3", {"/health": {}, "/v1/health": {}, "/healthz": {}})
+        self.assertEqual(route, "/health")
+
+    def test_a_route_that_answers_not_ready_still_exists(self):
+        # tt-media-server style: 503 until the model is warm, but the route is real.
+        route, _ = self._route("p4", {"/v1/health": 503})
+        self.assertEqual(route, "/v1/health")
+
+    def test_a_route_that_wants_auth_still_exists(self):
+        route, _ = self._route("p5", {"/healthz": 401})
+        self.assertEqual(route, "/healthz")
+
+    def test_a_route_that_is_not_a_get_does_not_count(self):
+        route, _ = self._route("p6", {"/health": 405, "/v1/health": {}})
+        self.assertEqual(route, "/v1/health")
+
+    def test_the_openapi_route_is_preferred_and_nothing_is_probed(self):
+        routes = {"/openapi.json": {"paths": {"/v1/health": {}}}, "/health": {}}
+        route, app = self._route("p7", routes)
+        self.assertEqual(route, "/v1/health")
+        self.assertEqual(app.requests, ["/openapi.json"])
+
+    def test_a_route_missing_from_a_served_openapi_document_is_still_found(self):
+        # include_in_schema=False keeps a route out of the document it still serves.
+        routes = {"/openapi.json": {"paths": {"/generate": {}}}, "/healthz": {}}
+        route, _ = self._route("p8", routes)
+        self.assertEqual(route, "/healthz")
+
+    def test_the_probed_route_is_read_once_per_container(self):
+        with _FakeApp({"/v1/health": {}}) as app:
+            self.docker_utils._community_health_route("p9", app.base)
+            seen = len(app.requests)
+            route = self.docker_utils._community_health_route("p9", app.base)
+        self.assertEqual(route, "/v1/health")
+        self.assertEqual(len(app.requests), seen)
+
+    def test_a_server_serving_no_health_route_defaults_to_health(self):
+        route, _ = self._route("p10", {})
+        self.assertEqual(route, "/health")
+        self.assertEqual(self.docker_utils._community_health_routes["p10"], "/health")
+
+    def test_a_server_that_is_not_listening_yet_is_retried_later(self):
+        import socket
+
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            closed = f"127.0.0.1:{sock.getsockname()[1]}"
+        route = self.docker_utils._community_health_route("p11", closed)
+        self.assertEqual(route, "/health")
+        self.assertNotIn("p11", self.docker_utils._community_health_routes)
+
+    def test_probing_stops_at_the_first_request_that_fails_outright(self):
+        import requests
+
+        with patch("docker_control.docker_utils.requests.get") as get:
+            get.side_effect = requests.Timeout("blackholed")
+            route = self.docker_utils._community_health_route("p12", "app:7000")
+        self.assertEqual(route, "/health")
+        # The OpenAPI request and one probe, not one probe per candidate.
+        self.assertEqual(get.call_count, 2)
+        self.assertNotIn("p12", self.docker_utils._community_health_routes)
+
+
+class ExternalContainerHealthUrlTests(IsolatedStoreTestCase):
+    """The route the probe finds is the one Studio's health check then calls."""
+
+    def setUp(self):
+        super().setUp()
+        from docker_control import docker_utils
+
+        docker_utils._community_health_routes.clear()
+
+    def test_a_registered_server_without_openapi_is_checked_on_its_own_route(self):
+        from docker_control import docker_utils
+        from docker_control.models import ModelDeployment
+        from shared_config.backend_config import backend_config
+
+        con_id = "e" * 64
+        # tt-dit's LTX video server: /health 404s, /v1/health answers, no /openapi.json.
+        with _FakeApp({"/v1/health": {}, "/healthz": {}}) as app:
+            host, port = app.base.split(":")
+            ModelDeployment.objects.create(
+                container_id=con_id, container_name="ltx", model_name="ltx",
+                device="external", device_id=0, device_ids=[0], status="running",
+                port=int(port), model_type="video",
+            )
+            con = {
+                "name": "ltx",
+                "image_name": "ghcr.io/x/ltx:1",
+                "port_bindings": {f"{port}/tcp": [{"HostPort": port}]},
+                "networks": {backend_config.docker_bridge_network_name: {"DNSNames": [host]}},
+                "env_vars": {},
+            }
+            self.assertTrue(docker_utils._enrich_container_with_model_impl(con, con_id))
+        self.assertEqual(con["health_url"], f"{app.base}/v1/health")
 
 
 class VerifiedCatalogTests(unittest.TestCase):

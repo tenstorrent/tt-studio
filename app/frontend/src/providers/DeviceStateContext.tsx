@@ -4,6 +4,7 @@
 import React, { useState, useCallback, useEffect, useRef } from "react";
 import {
   DeviceStateContext,
+  type DeviceInfo,
   type DeviceStateData,
 } from "../contexts/DeviceStateContext";
 
@@ -23,6 +24,7 @@ export const DeviceStateProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const [deviceState, setDeviceState] = useState<DeviceStateData | null>(null);
+  const [lastKnownDevices, setLastKnownDevices] = useState<DeviceInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -65,6 +67,11 @@ export const DeviceStateProvider: React.FC<{ children: React.ReactNode }> = ({
           data.board_name = lastBoardRef.current.board_name;
         }
 
+        // Readings during a reset list no devices; keep the last ones that did.
+        // With no board present there's nothing to keep.
+        if (data.devices?.length > 0) setLastKnownDevices(data.devices);
+        else if (data.state === "NOT_PRESENT") setLastKnownDevices([]);
+
         stateRef.current = data.state;
         setDeviceState(data);
         setError(null);
@@ -91,7 +98,9 @@ export const DeviceStateProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   return (
-    <DeviceStateContext.Provider value={{ deviceState, loading, error, refresh }}>
+    <DeviceStateContext.Provider
+      value={{ deviceState, lastKnownDevices, loading, error, refresh }}
+    >
       {children}
     </DeviceStateContext.Provider>
   );

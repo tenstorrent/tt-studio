@@ -7,8 +7,31 @@ Ports the CLI check from run.py into the backend so the UI can render
 per-model status in the Welcome flow and Settings dialog.
 """
 
+import logging
+import os
+
 import requests
 from typing import List, Dict, Optional
+from urllib.parse import urljoin, urlsplit
+
+
+def _hf_endpoint() -> str:
+    """Hugging Face base URL, honoring ``HF_ENDPOINT`` as huggingface_hub does.
+
+    Only https endpoints are accepted, since the saved token is sent to it.
+    """
+    value = (os.environ.get("HF_ENDPOINT") or "").strip().rstrip("/")
+    if value.startswith("https://"):
+        return value
+    if value:
+        logging.getLogger(__name__).warning(
+            "Ignoring HF_ENDPOINT: it must be an https URL. Using https://huggingface.co."
+        )
+    return "https://huggingface.co"
+
+
+# Resolved once at import, so a rejected value is reported once.
+HF_ENDPOINT = _hf_endpoint()
 
 
 # Only repos that are actually gated on Hugging Face belong here (Qwen and Wan
@@ -21,15 +44,51 @@ HF_GATED_MODELS = [
 ]
 
 
+MAX_REDIRECTS = 3
+
+
 def _check_repo(token: str, repo_id: str, filename: str = "config.json") -> Optional[int]:
-    url = f"https://huggingface.co/{repo_id}/resolve/main/{filename}"
+    """HTTP status for reading ``filename`` from ``repo_id`` with ``token``.
+
+    Redirects are followed only within the endpoint's own scheme and host, so the
+    token never leaves it. The Hub only hands out a redirect to its file storage
+    (another host) once it has authorized the read, so that counts as 200 without
+    being followed.
+    """
+    url = f"{HF_ENDPOINT}/{repo_id}/resolve/main/{filename}"
     headers = {"User-Agent": "tt-studio"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    origin = urlsplit(url)[:2]
     try:
-        return requests.get(url, headers=headers, timeout=10, allow_redirects=True).status_code
+        for _ in range(MAX_REDIRECTS + 1):
+            with requests.get(
+                url, headers=headers, timeout=10, allow_redirects=False, stream=True
+            ) as resp:
+                if not resp.is_redirect:
+                    return resp.status_code
+                nxt = urljoin(url, resp.headers.get("Location", ""))
+                if urlsplit(nxt)[:2] != origin:
+                    return 200
+                url = nxt
+        return None  # too many redirects
     except Exception:
         return None
+
+
+def _probe_repo(token: str, repo_id: str) -> Optional[int]:
+    """HTTP status for reading ``repo_id``'s weights, whatever their format.
+
+    diffusers repos have no root config.json and bundle weights (.ttq) have neither
+    it nor model_index.json, so a 404 falls through to .gitattributes, which every
+    repo has: only then does 404 mean the repo itself is missing.
+    """
+    code = None
+    for filename in ("config.json", "model_index.json", ".gitattributes"):
+        code = _check_repo(token, repo_id, filename)
+        if code != 404:
+            break
+    return code
 
 
 def _status_from_code(code: Optional[int]) -> str:
@@ -60,9 +119,7 @@ def check_hf_repos(token: str, repos: List[str]) -> List[Dict]:
     labels = {repo: label for repo, label, _ in HF_GATED_MODELS}
     results: List[Dict] = []
     for repo in repos:
-        code = _check_repo(token, repo)
-        if code == 404:
-            code = _check_repo(token, repo, "model_index.json")
+        code = _probe_repo(token, repo)
         status = _status_from_code(code)
         if not token and status in ("auth_failed", "denied"):
             status = "no_token"

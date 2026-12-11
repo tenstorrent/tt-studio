@@ -5,7 +5,7 @@
 import json
 import os
 from dataclasses import dataclass, asdict
-from typing import Set, Dict, Any, Union, Optional
+from typing import Set, Dict, Any, Union, Optional, Tuple
 from pathlib import Path
 
 from shared_config.device_config import DeviceConfigurations
@@ -104,6 +104,17 @@ class ModelImpl:
     # Only honoured for requires_dev_catalog models (see
     # docker_control.views._resolve_artifact_ref).
     inference_artifact_ref: Optional[Dict[str, str]] = None
+    # Board types (detect_board_type names, e.g. "P300x2") this model must not
+    # be offered or deployed on even though one of its device_configurations
+    # maps onto them, e.g. a P150-only model on one chip of a multi-chip board
+    # that has not been validated there.
+    excluded_boards: Tuple[str, ...] = ()
+    # True when the model's warm-up hangs on a host whose IOMMU translates DMA
+    # for the Tenstorrent devices. UMD then pins ordinary memory through the
+    # KMD's PIN_PAGES ioctl instead of mapping 1G hugepages, and PaddleOCR-VL
+    # spins in that ioctl. Such a model deploys only with the IOMMU off or in
+    # passthrough (iommu=pt); see docker_control.host_checks.
+    requires_iommu_passthrough: bool = False
     # Hand-derived tt-inference-server ModelSpec JSON to pass as
     # --runtime-model-spec-json when deploying on the given device, for a
     # (model, device) pair the source artifact never declares -- e.g. a model
@@ -113,6 +124,11 @@ class ModelImpl:
     # STUDIO_CHIP_TIER_MODELS/apply_chip_tier_overrides, which generate the spec
     # files and populate this, and docker_utils.run_container, which consumes it.
     runtime_model_spec_overrides: Optional[Dict[str, str]] = None
+    # Catalog readiness (COMPLETE/FUNCTIONAL/EXPERIMENTAL) of this impl's own
+    # catalog row. Kept per impl, not per model_name: one model can have rows
+    # on several engines (e.g. a vLLM chat row and a forge training row) with
+    # different statuses.
+    status: Optional[str] = None
     # vLLM --tool-call-parser / --reasoning-parser, from the model support spec.
     tool_call_parser: Optional[str] = None
     reasoning_parser: Optional[str] = None
@@ -403,7 +419,10 @@ def load_model_implementations_from_json(json_path: Path) -> list:
             param_count=entry.get("param_count"),
             requires_dev_catalog=entry.get("requires_dev_catalog", False),
             inference_artifact_ref=entry.get("inference_artifact_ref"),
+            excluded_boards=tuple(entry.get("excluded_boards") or ()),
+            requires_iommu_passthrough=bool(entry.get("requires_iommu_passthrough", False)),
             runtime_model_spec_overrides=entry.get("runtime_model_spec_overrides"),
+            status=entry.get("status"),
             tool_call_parser=entry.get("tool_call_parser"),
             reasoning_parser=entry.get("reasoning_parser"),
         )

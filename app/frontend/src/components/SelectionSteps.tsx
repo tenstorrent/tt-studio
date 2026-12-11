@@ -49,6 +49,8 @@ export interface Model {
    *  with profiles is placed by them (see placementFor). */
   profiles?: ServeProfile[];
   profile?: string;
+  /** True when backend deploys this model across the full board even if chips_required is 1. */
+  deploys_whole_board?: boolean;
   /** Why no TT Studio page drives the model, when none does (deploy only). */
   no_page_reason?: string | null;
 }
@@ -222,6 +224,7 @@ export default function StepperDemo() {
   const boardType = effectiveChipStatus?.board_type;
   const selectedProfiles = selectedModelRow?.profiles;
   const preferredProfile = selectedModelRow?.profile;
+  const deploysWholeBoardFlag = selectedModelRow?.deploys_whole_board;
   const hasProfiles = (selectedProfiles?.length ?? 0) > 0;
   const placementModel = useMemo(
     () => ({
@@ -230,6 +233,7 @@ export default function StepperDemo() {
       model_type: selectedModelType,
       profiles: selectedProfiles,
       profile: preferredProfile,
+      deploys_whole_board: deploysWholeBoardFlag,
     }),
     [
       selectedModelName,
@@ -238,6 +242,7 @@ export default function StepperDemo() {
       selectedModelType,
       selectedProfiles,
       preferredProfile,
+      deploysWholeBoardFlag,
     ]
   );
   // Supported device configurations for the selected model (single source of truth).
@@ -253,8 +258,13 @@ export default function StepperDemo() {
   // full board (e.g. Qwen3-Embedding-0.6B) also needs an explicit opt-in to go
   // full-board -- it just doesn't group into pairs the way Llama does.
   const hasFullBoardOptIn = placement.allowsSingle && placement.allowsFullBoard;
+  // Whole-board-only models (e.g. 4-chip LLMs or FLUX on multi-chip Blackhole)
+  // have no single-device or card-group mode at all.
+  const wholeBoardOnly =
+    placement.allowsFullBoard && !isFlexible && !placement.allowsSingle;
+  const boardSlotsCount = fullBoardSlots(totalSlots ?? 4).length;
   const allSlotsSelected =
-    selectedDeviceIds.length > 0 && selectedDeviceIds.length === (totalSlots ?? 0);
+    selectedDeviceIds.length > 0 && selectedDeviceIds.length === boardSlotsCount;
   // In auto mode, the best currently-available placement (accounting for in-flight
   // reservations): full board, else a free card pair (flexible), else the lowest
   // free slot. null when nothing fits.
@@ -272,7 +282,7 @@ export default function StepperDemo() {
     if (!advancedActive) return autoPlace?.deviceIds;
     const board = fullBoardSlots(totalSlots ?? 4);
     // True multi-chip: no single-device option at all, so always the whole board.
-    if (placement.allowsFullBoard && !isFlexible && !placement.allowsSingle) return board;
+    if (wholeBoardOnly) return board;
     if (isFlexible || hasFullBoardOptIn) {
       return fullBoardSelected ? board : selectedDeviceIds.length ? selectedDeviceIds : undefined;
     }
@@ -286,11 +296,11 @@ export default function StepperDemo() {
   // model its profile's mesh (its smallest until devices are chosen).
   const effectiveChips = hasProfiles
     ? previewDeviceIds?.length || minDevicesFor(placementModel, totalSlots ?? 4)
-    : fullBoardSelected
-      ? 4
+    : fullBoardSelected || wholeBoardOnly
+      ? boardSlotsCount
       : selectedModelChips;
   const usesCardGroup = hasProfiles
-    ? effectiveChips > 1 && effectiveChips < fullBoardSlots(totalSlots ?? 4).length
+    ? effectiveChips > 1 && effectiveChips < boardSlotsCount
     : isFlexible && !fullBoardSelected;
   // Auto mode with no available configuration → block deploy with a clear reason.
   const placementBlocked = !advancedActive && !!chipStatus && autoPlace === null;
@@ -299,7 +309,7 @@ export default function StepperDemo() {
   // bundles with a single-device profile; only true whole-board models auto-allocate.
   const requireDeviceSelection =
     advancedActive &&
-    (isFlexible || placement.allowsSingle || !isMultiChipModel(selectedModelChips));
+    (isFlexible || placement.allowsSingle || !placement.allowsFullBoard);
 
   // Models with a deploy already in flight — stay selectable (so the user can
   // reconnect to their progress) rather than being greyed by their own reservation.
@@ -557,7 +567,12 @@ export default function StepperDemo() {
       // Find the model by name — exact match first, then a unique substring
       // match, mirroring the CLI's resolve_model_id so both paths behave alike.
       const response = await axios.get("/docker-api/get_containers/");
-      const models: { id: string; name: string; chips_required?: number }[] = response.data;
+      const models: {
+        id: string;
+        name: string;
+        chips_required?: number;
+        deploys_whole_board?: boolean;
+      }[] = response.data;
       const needle = modelName.toLowerCase();
       let model = models.find((m) => m.name.toLowerCase() === needle);
       if (!model) {
@@ -753,10 +768,10 @@ export default function StepperDemo() {
     const weights_id = ""; // Always use default weights
 
     let resolvedDeviceId = options?.device_id;
-    // Full-board flow omits device_id (force_full_board). Otherwise, in auto mode a
-    // flexible model deploys onto its resolved card pair; manual mode already carries
-    // the picked devices in options.device_id.
-    if (fullBoardSelected) {
+    // Full-board and whole-board-only flows omit device_id so the backend allocates
+    // every slot. Otherwise, in auto mode a flexible model deploys onto its resolved
+    // card pair; manual mode carries the picked devices in options.device_id.
+    if (fullBoardSelected || wholeBoardOnly) {
       resolvedDeviceId = undefined;
     } else if (!advancedActive && isFlexible && autoPlace && autoPlace.deviceIds.length > 1) {
       resolvedDeviceId = autoPlace.deviceIds.join(",");

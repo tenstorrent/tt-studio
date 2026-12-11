@@ -348,6 +348,10 @@ class PurgeModelsFlowTests(unittest.TestCase):
             _pm, "_docker_volume_mountpoints", return_value=dict(mounts or {})))
         stack.enter_context(patch.object(
             _pm, "_image_present", return_value=True))
+        # Not this machine's tt-model installs (community bundles have their own tests).
+        stack.enter_context(patch.object(_pm, "_discover_community", return_value=[]))
+        stack.enter_context(patch.object(
+            _pm._community, "community_catalog_repos", return_value=[]))
 
     def _setup_tree(self, root):
         pv = InstalledModelsTests()._make_pv(root)

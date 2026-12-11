@@ -14,6 +14,7 @@ from django.core.cache import cache
 from shared_config.logger_config import get_logger
 from shared_config.backend_config import backend_config
 from .models import HardwareSnapshot, DeviceTelemetry, HardwareAlert
+from .history import chips_from_tt_smi
 
 logger = get_logger(__name__)
 
@@ -29,6 +30,10 @@ class SystemResourceService:
     # Device state cache keys
     DEVICE_STATE_CACHE_KEY = "device_state_v2"
     DEVICE_RESETTING_KEY = "device_resetting"
+    # Per-chip readings from the latest successful device-state tt-smi run. The
+    # hardware history recorder reuses them (AI clock, or everything when hwmon
+    # is unavailable) and never runs tt-smi itself; see history_recorder.
+    CHIP_READINGS_CACHE_KEY = "device_chip_readings"
 
     # Filename the docker_control whole-board reset job writes its progress to,
     # on the shared backend volume (see docker_control.views._run_reset_all_job).
@@ -649,6 +654,16 @@ class SystemResourceService:
 
             board_type = SystemResourceService._extract_board_type_from_data(data)
             devices = SystemResourceService._extract_devices_from_data(data)
+            # Fresh telemetry: check it for hot chips here, where it is read, so
+            # notifications never cost an extra tt-smi call.
+            from docker_control.notifications import observe_chip_temperatures
+
+            observe_chip_temperatures(devices)
+            cache.set(
+                SystemResourceService.CHIP_READINGS_CACHE_KEY,
+                chips_from_tt_smi(data),
+                timeout=60,
+            )
             result = {
                 "state": "HEALTHY",
                 "board_type": board_type,

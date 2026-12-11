@@ -8,13 +8,15 @@ import shutil
 import sys
 import subprocess
 import time
+from rich.text import Text
 from datetime import datetime
 from tt_setup import install_mode
 from tt_setup.startup_checks import check_startup_freshness
-from tt_setup.console import _fmt_duration, add_note, begin_phase, build_note, confirm, console, end_phase, end_run, events, get_notes, is_verbose, notice_panel, ready_panel, register_setup_phases, rename_phase, show_detail, step, steps_panel, stop_active_phase
+from tt_setup.console import _fmt_duration, add_note, begin_phase, build_note, confirm, console, end_phase, end_run, events, get_notes, is_verbose, no_clear, notice_panel, ready_panel, register_setup_phases, rename_phase, show_detail, step, steps_panel, stop_active_phase
 from tt_setup.constants import *
 from tt_setup.logging import startup_log
-from tt_setup.shell import check_tt_smi, display_welcome_banner, resolve_hardware_label, run_preflight_checks
+from tt_setup.logo import intro_enabled, play_intro
+from tt_setup.shell import check_tt_smi, display_welcome_banner, launch_context, resolve_hardware_label, run_preflight_checks
 from tt_setup.docker_diag import classify_pull_failure, handle_docker_compose_result, run_docker_compose_with_progress, suggest_pip_fixes
 from tt_setup.docker import (
     build_docker_compose_command,
@@ -61,6 +63,7 @@ from tt_setup.inference_server import (
     setup_artifact_with_fallback,
 )
 from tt_setup.model_manager import setup_tt_model_manager
+from tt_setup.artifact_sources import artifact_rows, load_artifact_sources, record_artifact_sources
 from tt_setup.model_support import (
     default_artifact_version,
     describe_community_source,
@@ -130,6 +133,9 @@ def show_ready_panel(args, run_start=None, hardware_label=None, is_deployed_mode
         mode_parts.append("TT Hardware")
     rows.append(("Mode", " + ".join(mode_parts)))
     rows.append(("Hardware", hardware_label or "No accelerator (remote/cloud mode)"))
+    # Which inference server / model manager copy is in use, and whose it is.
+    if fastapi_enabled:
+        rows.extend(artifact_rows(load_artifact_sources()))
 
     # Search Agent (Tavily) status — enabled only when a real key is set.
     tavily = get_env_var("TAVILY_API_KEY", "")
@@ -315,7 +321,7 @@ def _run(args):
 
         if args.help_env:
             print(f"""
-{C_TT_PURPLE}{C_BOLD}TT Studio Environment Variables Help{C_RESET}
+{C_TT_ACCENT}{C_BOLD}TT Studio Environment Variables Help{C_RESET}
 
 {C_CYAN}{C_BOLD}Core Configuration:{C_RESET}
 {'=' * 80}
@@ -336,6 +342,11 @@ def _run(args):
   {C_YELLOW}TT_STUDIO_DISABLE_HF_XET{C_RESET}            Set true to disable Hugging Face Xet
                                       transfer for weight downloads and use
                                       plain HTTPS instead (slower; default off)
+  {C_YELLOW}HF_ENDPOINT{C_RESET}                         Hugging Face base URL for the backend's
+                                      Hub lookups (https only; default
+                                      https://huggingface.co)
+  {C_YELLOW}TT_NEWS_FEED_URL{C_RESET}                    News feed for the What's new page (https
+                                      JSON Feed); empty turns it off
 
 {C_ORANGE}{C_BOLD}Hardware:{C_RESET}
 {'=' * 80}
@@ -358,6 +369,13 @@ def _run(args):
                                       governed by IS_QB2, not this)
   {C_YELLOW}TT_COMMUNITY_CATALOG_URL{C_RESET}            Verified community bundles (tt-cli
                                       community_catalog.json); URL or local path
+  {C_YELLOW}TT_INFERENCE_SERVER_DIR{C_RESET}             Use this tt-inference-server checkout as
+                                      is instead of .artifacts/ (ignores the
+                                      pins above; never downloaded or upgraded).
+                                      Environment only, not .env
+  {C_YELLOW}TT_MODEL_MANAGER_PYTHON{C_RESET}             Use this interpreter's tt-model-manager
+                                      instead of installing TT_MODEL_MANAGER_REF.
+                                      Environment only, not .env
 
 {C_ORANGE}{C_BOLD}Container Images (prebuilt pulls vs local builds):{C_RESET}
 {'=' * 80}
@@ -434,6 +452,10 @@ def _run(args):
                 sys.exit(run_status_json())
             from tt_setup.monitor import run_status
             sys.exit(run_status(dev_mode=args.dev))
+
+        if args.logo:
+            from tt_setup.logo import run_logo
+            sys.exit(run_logo(args.logo))
 
         if args.info:
             # Re-render the "TT Studio is ready" summary from live probes.
@@ -523,23 +545,49 @@ def _run(args):
 
         run_start = time.monotonic()
 
-        # Install the sticky-top stepper FIRST, on an empty screen — this is what
-        # keeps it from corrupting (nothing pre-existing for the region to fight).
-        # Everything below (banner, steps panel, prompts, build) scrolls beneath it.
-        register_setup_phases()
-
-        # Banner prints below the sticky stepper (it skips its own screen-clear
-        # when the region is active, since clearing would reset the region).
-        display_welcome_banner(dev_mode=args.dev)
-
-        # Mode/context shown in the upfront steps overview. (AI Playground depends
-        # on a var set during Configure, so this shows the locally-known mode.)
+        # Mode/context for the run overview. (AI Playground depends on a var set
+        # during Configure, so this shows the locally-known mode.)
         mode_parts = ["Local"]
         if args.dev:
             mode_parts.append("Dev")
         if detect_tt_hardware():
             mode_parts.append("TT Hardware")
-        console.print(steps_panel(context=[f"Mode · {' + '.join(mode_parts)}"]))
+        mode = " + ".join(mode_parts)
+        branch, cwd, _name = launch_context()
+
+        # Welcome intro: the logo spins once, settles under a typed-in "Welcome
+        # to TT Studio", then dissolves. It draws on the alternate screen, so it
+        # must run before the sticky stepper installs its scroll region. Any key
+        # skips it.
+        intro = not args.no_intro and intro_enabled(
+            sys.stdout.isatty(), sys.stdin.isatty(), no_clear(), os.environ
+        )
+        if intro:
+            # False when the terminal can't show it (no colour, too small).
+            intro = play_intro(context="  ·  ".join(x for x in (branch, cwd) if x))
+
+        # Install the sticky-top stepper FIRST, on an empty screen — this is what
+        # keeps it from corrupting (nothing pre-existing for the region to fight).
+        # Everything below (banner, steps panel, prompts, build) scrolls beneath it.
+        register_setup_phases()
+
+        if intro:
+            # The intro already welcomed the user, so the wordmark banner and
+            # the steps overview would just repeat it: one quiet line instead.
+            line = Text()
+            line.append("TT Studio", style="accent.bold")
+            for part in (branch, cwd, mode):
+                if part:
+                    line.append("  ·  ", style="muted")
+                    line.append(part, style="muted")
+            console.print(line)
+            console.print()
+        else:
+            # Banner prints below the sticky stepper (it skips its own
+            # screen-clear when the region is active, since clearing would reset
+            # the region).
+            display_welcome_banner(dev_mode=args.dev)
+            console.print(steps_panel(context=[f"Mode · {mode}"]))
 
         # Repo moved (or a different clone launched)? Re-point the tt-studio
         # shell shortcut at this checkout. Silent no-op otherwise.
@@ -863,7 +911,7 @@ def _run(args):
                 os.makedirs(workflow_logs_dir, mode=0o755, exist_ok=True)
             except Exception as e:
                 print(f"{C_YELLOW}⚠️  Could not create workflow_logs directory: {e}{C_RESET}")
-        else:
+        elif not EXTERNAL_INFERENCE_ARTIFACT_DIR:  # someone else's copy is not ours to chown
             # Ensure existing directory has correct permissions (Unix/Linux only)
             if OS_NAME != "Windows":
                 current_stat = os.stat(workflow_logs_dir)
@@ -993,6 +1041,8 @@ def _run(args):
                 with step("tt-model-manager artifact", spinner=True) as handle:
                     if not setup_tt_model_manager():
                         handle.fail()
+                # Shown in the ready panel, and kept for --info.
+                record_artifact_sources()
                 refresh_community_catalog()
                 enrich_community_catalog()
                 if show_detail():
@@ -1019,6 +1069,13 @@ def _run(args):
             # ref download fails with EACCES before the model ever reaches hardware.
             os.path.join(TT_STUDIO_ROOT, ".artifacts", "refs"),
         ]:
+            if EXTERNAL_INFERENCE_ARTIFACT_DIR and _mount_dir.startswith(EXTERNAL_INFERENCE_ARTIFACT_DIR + os.sep):
+                # Not ours to chown; the mount only needs it to exist.
+                try:
+                    os.makedirs(_mount_dir, exist_ok=True)
+                except OSError as e:
+                    console.print(f"[warning]⚠️  Could not create {_mount_dir}: {e}[/warning]")
+                continue
             try:
                 os.makedirs(_mount_dir, exist_ok=True)
             except PermissionError:
@@ -1142,6 +1199,8 @@ def _run(args):
                 "sudo", "env",
                 f"TT_STUDIO_UID={os.environ['TT_STUDIO_UID']}",
                 f"TT_STUDIO_GID={os.environ['TT_STUDIO_GID']}",
+                *([f"TT_INFERENCE_SERVER_DIR={EXTERNAL_INFERENCE_ARTIFACT_DIR}"]
+                  if EXTERNAL_INFERENCE_ARTIFACT_DIR else []),
                 *docker_compose_cmd,
             ]
         else:

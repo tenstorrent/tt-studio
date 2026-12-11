@@ -7,9 +7,11 @@ import time
 from collections import deque
 from typing import Optional
 
+import requests
 from django.utils import timezone
 from shared_config.logger_config import get_logger
 from docker_control.models import ModelDeployment
+from docker_control.tt_model_client import bare_metal_servers
 from docker_control.docker_control_client import (
     ContainerNotFound,
     get_docker_client,
@@ -45,6 +47,15 @@ def _record_unexpected_death(deployment, status: str, exit_code: Optional[int] =
     container itself is removed.
     """
     from docker_control.deployment_sync import _classify_failure
+    from docker_control.notifications import notify_unexpected_stop
+
+    # The user may have pressed Stop since this poll read the record. Their stop
+    # wins: leave the record as Stop wrote it rather than saving this stale copy
+    # over it, and don't announce it as a crash.
+    latest = ModelDeployment.objects.filter(id=deployment.id).first()
+    if latest and latest.stopped_by_user:
+        logger.info(f"{deployment.container_name} was stopped by the user; not recording a crash")
+        return
 
     deployment.status = status
     deployment.stopped_at = timezone.now()
@@ -56,6 +67,7 @@ def _record_unexpected_death(deployment, status: str, exit_code: Optional[int] =
         deployment.failure_reason = reason
         deployment.failure_message = message
     deployment.save()
+    notify_unexpected_stop(deployment)
 
 
 # Docker states that mean the container is finished. Only these clear it away: any
@@ -102,6 +114,16 @@ def _remove_dead_container(deployment) -> None:
             logger.warning(f"Could not remove dead container {deployment.container_name}: {e}")
 
 
+def _bare_metal_ids(deployments) -> Optional[set]:
+    """Ids of the v6 bundle servers alive on the host; None when they cannot be listed."""
+    if not any(d.community_model_id for d in deployments):
+        return set()
+    try:
+        return {server["id"] for server in bare_metal_servers()}
+    except requests.RequestException:
+        return None
+
+
 # Global variable to track if monitoring is running
 _monitoring_thread = None
 _stop_monitoring = False
@@ -131,6 +153,8 @@ def _cleanup_stale_starting_records():
         pending_cutoff = now - timezone.timedelta(minutes=10)
         jobid_cutoff = now - timezone.timedelta(minutes=35)
 
+        from docker_control.notifications import notify_model_failed
+
         starting_deployments = ModelDeployment.objects.filter(status="starting")
         for dep in starting_deployments:
             if dep.deployed_at is None:
@@ -146,6 +170,7 @@ def _cleanup_stale_starting_records():
                     dep.status = "failed"
                     dep.stopped_at = now
                     dep.save()
+                    notify_model_failed(dep, "Timed out while starting.")
             else:
                 # FastAPI job_id record that the sync thread did not resolve —
                 # mark failed after 35 minutes and stop the container if it exists.
@@ -165,6 +190,7 @@ def _cleanup_stale_starting_records():
                     dep.status = "failed"
                     dep.stopped_at = now
                     dep.save()
+                    notify_model_failed(dep, "Timed out while starting.")
     except Exception as e:
         logger.error(f"Error cleaning up stale starting records: {e}")
 
@@ -261,8 +287,11 @@ def check_container_health():
 
         # Check actual Docker container status via docker-control-service
         docker_client = get_docker_client()
+        bare_metal = _bare_metal_ids(running_deployments)
 
         for deployment in running_deployments:
+            if deployment.container_id in (bare_metal or ()):
+                continue
             try:
                 # Get container info from docker-control-service
                 container_info = docker_client.get_container(deployment.container_id)
@@ -280,7 +309,6 @@ def check_container_health():
                     if actual_status in _FINISHED_STATES:
                         _remove_dead_container_in_background(deployment)
 
-                    # TODO: Emit event for frontend notification
                     logger.info(f"Updated deployment record for unexpected death: {deployment.container_name}")
 
             except Exception as e:
@@ -290,12 +318,13 @@ def check_container_health():
                 # raw 404 response, so detecting a real death never hinges on one
                 # translation point.
                 if isinstance(e, ContainerNotFound) or http_status_of(e) == 404:
+                    if bare_metal is None and deployment.community_model_id:
+                        continue  # may be a host server that could not be listed
                     _note_service_reachable()
                     if not deployment.stopped_by_user:
                         logger.warning(f"Container {deployment.container_name} not found - marking as dead")
                         _record_unexpected_death(deployment, "dead")
 
-                        # TODO: Emit event for frontend notification
                         logger.info(f"Updated deployment record for missing container: {deployment.container_name}")
 
                 # No definitive answer about this container — leave the record

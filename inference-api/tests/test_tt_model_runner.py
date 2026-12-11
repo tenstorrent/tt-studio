@@ -8,9 +8,14 @@ a community deployment reserves, and a wrong answer there either blocks the boar
 lets a second model land on devices already in use.
 """
 
+import contextlib
+import itertools
 import json
+import os
+import signal
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -47,6 +52,8 @@ def fake_tt_kernel(monkeypatch):
 
     launchers = types.ModuleType("tt_kernel.launchers")
     launchers.KINDS = {"vllm-plugin": object(), "vllm-fork": object(), "tt-dit-server": object()}
+    manifest_module = types.ModuleType("tt_kernel.manifest")
+    manifest_module.THIN_KINDS = ("vllm", "tt-dit-server")
 
     package = types.ModuleType("tt_kernel")
     package.container = container
@@ -54,6 +61,7 @@ def fake_tt_kernel(monkeypatch):
     monkeypatch.setitem(sys.modules, "tt_kernel", package)
     monkeypatch.setitem(sys.modules, "tt_kernel.container_manifest", manifest)
     monkeypatch.setitem(sys.modules, "tt_kernel.launchers", launchers)
+    monkeypatch.setitem(sys.modules, "tt_kernel.manifest", manifest_module)
     return calls
 
 
@@ -148,6 +156,37 @@ class TestVerifiedCatalog:
         assert got["ns/chat"] == {"v": "out"}
         assert got["ns/image"] == {"v": "bundled"}
 
+    def test_enrich_keeps_stored_task_when_lookup_failed_and_heals_wiped_out(self, monkeypatch, catalog, tmp_path):
+        out = tmp_path / "out.json"
+        bundled = tmp_path / "bundled.json"
+        # Simulate an out.json previously wiped to task=None while bundled.json still holds it.
+        out.write_text(json.dumps({"schema_version": 1, "bundles": [
+            {**self.ROWS[1], "manifest": {"hardware": "p300x2", "task": None}}]}))
+        bundled.write_text(json.dumps({"schema_version": 1, "bundles": [
+            {**self.ROWS[1], "manifest": {"hardware": "p300x2", "task": "text-to-image"}}]}))
+        fetched = {"ns/image": {"hardware": "p150", "task": None, "_task_unresolved": True}}
+        got, _ = self._enrich(monkeypatch, catalog, out, fetched, previous=[str(bundled)])
+        assert got["ns/image"] == {"hardware": "p150", "task": "text-to-image"}
+
+    def test_enrich_heals_wiped_out_task_when_manifest_fetch_fails(self, monkeypatch, catalog, tmp_path):
+        out = tmp_path / "out.json"
+        bundled = tmp_path / "bundled.json"
+        out.write_text(json.dumps({"schema_version": 1, "bundles": [
+            {**self.ROWS[1], "manifest": {"hardware": "p300x2", "task": None}}]}))
+        bundled.write_text(json.dumps({"schema_version": 1, "bundles": [
+            {**self.ROWS[1], "manifest": {"hardware": "p300x2", "task": "text-to-image"}}]}))
+        got, _ = self._enrich(monkeypatch, catalog, out, {}, previous=[str(bundled)])
+        assert got["ns/image"] == {"hardware": "p300x2", "task": "text-to-image"}
+
+    def test_enrich_keeps_none_when_online_hub_has_no_tag(self, monkeypatch, catalog, tmp_path):
+        out = tmp_path / "out.json"
+        bundled = tmp_path / "bundled.json"
+        bundled.write_text(json.dumps({"schema_version": 1, "bundles": [
+            {**self.ROWS[1], "manifest": {"hardware": "p300x2", "task": "text-to-image"}}]}))
+        fetched = {"ns/image": {"hardware": "p300x2", "task": None}}
+        got, _ = self._enrich(monkeypatch, catalog, out, fetched, previous=[str(bundled)])
+        assert got["ns/image"] == {"hardware": "p300x2", "task": None}
+
     def test_enriched_catalog_is_a_valid_catalog(self, monkeypatch, catalog, tmp_path):
         out = tmp_path / "out.json"
         self._enrich(monkeypatch, catalog, out, {"ns/chat": {"hardware": "p300x2"}})
@@ -197,6 +236,91 @@ class TestTask:
         task = runner._task("tt-dit-server", "ns/missing", "org/weights")
         assert task == "text-to-image"
         assert runner._task("tt-dit-server", "ns/missing", None) is None
+
+    def test_distinguishes_hub_error_from_untagged_repo(self, hub):
+        assert runner._resolve_task("tt-dit-server", "ns/bundle", None) == (None, False)
+        assert runner._resolve_task("tt-dit-server", "ns/missing", None) == (None, True)
+
+    def test_offline_env_skips_hub_lookup(self, hub, monkeypatch):
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        assert runner._resolve_task("tt-dit-server", "ns/tagged", "org/weights") == (None, True)
+        assert hub == []
+
+
+class TestInspectOfflineFallback:
+    """Offline `inspect` preserves the stored catalog task when Hub lookups fail."""
+
+    @pytest.fixture
+    def inspect_env(self, monkeypatch, fake_tt_kernel):
+        tags = {}
+        asked = []
+
+        def model_info(repo):
+            asked.append(repo)
+            if repo not in tags:
+                raise RuntimeError("offline")
+            return types.SimpleNamespace(pipeline_tag=tags[repo])
+
+        hf = types.ModuleType("huggingface_hub")
+        hf.HfApi = lambda: types.SimpleNamespace(model_info=model_info)
+        monkeypatch.setitem(sys.modules, "huggingface_hub", hf)
+
+        profile = types.SimpleNamespace(
+            name="default", description=None, hardware="p150", mesh_device="P150",
+            port=7000, max_model_len=None, max_num_seqs=None, capabilities=None,
+        )
+        spec = types.SimpleNamespace(
+            kind="tt-dit-server",
+            profile_names=lambda: ["default"],
+            resolve_profile=lambda name: profile,
+            resolved_default=lambda: "default",
+            built={},
+        )
+        manifest = types.SimpleNamespace(
+            name="s2-pro", arch="blackhole", container=spec,
+            weights=types.SimpleNamespace(repo_id="org/weights"),
+            is_container=True,
+            is_thin=False,
+        )
+        sys.modules["tt_kernel"].container.image_ref = lambda m: "tt-model/s2-pro:1"
+        sys.modules["tt_kernel"].container.image_present = lambda ref: True
+        sys.modules["tt_kernel"].container_cli.load_pulled = lambda repo_id: manifest
+        sys.modules["tt_kernel"].hub = types.SimpleNamespace()
+
+        events = []
+        monkeypatch.setattr(runner, "emit", lambda event, **f: events.append((event, f)))
+        return tags, asked, events
+
+    def test_offline_inspect_uses_previous_when_catalog_wiped(self, inspect_env, monkeypatch, tmp_path):
+        _, asked, events = inspect_env
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        enriched = tmp_path / "enriched.json"
+        bundled = tmp_path / "bundled.json"
+        enriched.write_text(json.dumps({"schema_version": 1, "bundles": [
+            {"repo": "ns/tts", "manifest": {"task": None}}]}))
+        bundled.write_text(json.dumps({"schema_version": 1, "bundles": [
+            {"repo": "ns/tts", "manifest": {"task": "text-to-speech"}}]}))
+        args = types.SimpleNamespace(repo_id="ns/tts", catalog=str(enriched), previous=[str(bundled)])
+        assert runner.cmd_inspect(args) == 0
+        assert asked == []
+        assert events[-1][1]["task"] == "text-to-speech"
+
+    def test_online_inspect_prefers_live_task_and_honors_untagged(self, inspect_env, tmp_path):
+        tags, _, events = inspect_env
+        bundled = tmp_path / "bundled.json"
+        bundled.write_text(json.dumps({"schema_version": 1, "bundles": [
+            {"repo": "ns/tts", "manifest": {"task": "text-to-speech"}}]}))
+        tags["ns/tts"] = "image-to-image"
+        args = types.SimpleNamespace(repo_id="ns/tts", catalog=str(bundled), previous=None)
+        assert runner.cmd_inspect(args) == 0
+        assert events[-1][1]["task"] == "image-to-image"
+
+        # Hub online with no tag must not fall back to a stale stored task.
+        tags["ns/tts"] = None
+        tags["org/weights"] = None
+        events.clear()
+        assert runner.cmd_inspect(args) == 0
+        assert events[-1][1]["task"] is None
 
 
 class TestFetchManifests:
@@ -321,6 +445,191 @@ class TestEnsureInstalled:
             runner._ensure_installed("ns/m", fresh, False, no_weights=False)
 
 
+class _Pipe:
+    """The launcher's end of a host's stdin, recording what is written to it."""
+
+    def __init__(self, order=None):
+        self.data, self._order = b"", order if order is not None else []
+
+    def write(self, data):
+        self.data += data
+        self._order.append("wrote")
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self._order.append("closed")
+
+
+class TestThinBundles:
+    """A v6 bundle is described, served and stopped through the same commands."""
+
+    @staticmethod
+    def _manifest():
+        return types.SimpleNamespace(
+            name="qwen-regen", arch="blackhole", is_thin=True, is_container=False,
+            deps=types.SimpleNamespace(kind="vllm"), device_count=4,
+            mesh=types.SimpleNamespace(devices=1, topology="P300x2"),  # devices left default
+            resources=types.SimpleNamespace(max_model_len=262144, max_num_seqs=16),
+            capabilities=types.SimpleNamespace(tool_parser="qwen3_coder", reasoning_parser="qwen3"),
+            weights=types.SimpleNamespace(repo_id="org/weights"), tt_metal_version="regen",
+        )
+
+    @pytest.fixture
+    def events(self, monkeypatch):
+        recorded = []
+        monkeypatch.setattr(runner, "emit", lambda event, **f: recorded.append((event, f)))
+        return recorded
+
+    def test_one_default_profile_sized_by_its_device_count(self):
+        kind, [profile], default = runner._serving(self._manifest())
+        assert (kind, default, profile["name"]) == ("vllm", "default", "default")
+        assert (profile["hardware"], profile["chips_required"]) == ("p300x2", 4)
+        assert (profile["tool_parser"], profile["max_model_len"]) == ("qwen3_coder", 262144)
+
+    def test_inspect_describes_it_without_an_image(self, fake_tt_kernel, monkeypatch, events):
+        sys.modules["tt_kernel"].container_cli.load_pulled = lambda repo_id: None
+        sys.modules["tt_kernel"].hub = types.SimpleNamespace()
+        monkeypatch.setattr(runner, "_installed_thin", lambda repo_id: self._manifest())
+        runner.cmd_inspect(types.SimpleNamespace(repo_id="ns/m"))
+        bundle = events[-1][1]
+        assert (bundle["kind"], bundle["supported"], bundle["installed"]) == ("vllm", True, True)
+        assert (bundle["image"], bundle["image_present"]) == (None, False)
+
+    def test_serve_installs_it_then_starts_it_on_the_host(self, fake_tt_kernel, monkeypatch,
+                                                         events):
+        monkeypatch.setenv("HF_HOME", "/hf")
+        sys.modules["tt_kernel"].container.hf_home = lambda: Path("/hf")
+        monkeypatch.setattr(runner, "_require_ready_host", lambda **kw: None)
+        monkeypatch.setattr(runner, "_thin_server_pid", lambda repo_id: None)
+        monkeypatch.setattr(runner, "_download_progress", lambda *a: contextlib.nullcontext())
+        ran = []
+        monkeypatch.setattr(runner, "_tt_model", lambda *argv: ran.append(argv) or "")
+        launched = {}
+
+        class Host:
+            def __init__(self, argv, **kw):
+                launched.update(argv=argv, env=kw["env"], kw=kw)
+                self.stdin = _Pipe()
+
+            def poll(self):
+                return None
+
+        monkeypatch.setattr(runner.subprocess, "Popen", Host)
+        monkeypatch.setattr(runner.bare_metal, "running_servers",
+                            lambda: [{"id": launched["argv"][launched["argv"].index("--id") + 1]}])
+        args = types.SimpleNamespace(repo_id="ns/m", profile=None, port=20001,
+                                     device_id="0,1,2,3", no_weights=False, wait_ready=False,
+                                     job_id="job1")
+
+        assert runner._serve_thin(args, self._manifest(), installed=False) == 0
+        assert ran == [("pull", "ns/m")]
+        assert fake_tt_kernel["weights"] == "ns/m"
+        argv = launched["argv"]
+        assert argv[argv.index("--port") + 1] == "20001"
+        assert argv[argv.index("--") + 2:argv.index("--") + 5] == ["--verbose", "serve", "ns/m"]
+        assert "--local-only" in argv
+        assert argv[argv.index("--host") + 1] == "127.0.0.1"
+        assert launched["env"]["TT_VISIBLE_DEVICES"] == "0,1,2,3"
+        # Started under its launcher's control, so a cancelled deploy cannot leave an engine.
+        assert argv[argv.index("--job-id") + 1] == "job1"
+        assert "--await-commit" in argv
+        assert launched["kw"]["stdin"] == runner.subprocess.PIPE
+        started, result = dict(events)["started"], dict(events)["result"]
+        assert started["bare_metal"] and started["container_name"] == "tt-model-qwen-regen-default"
+        assert result["container_id"] == started["container_id"]
+
+    def _serve(self, monkeypatch, fake_tt_kernel, *, lists_itself, start_timeout=30):
+        """_serve_thin against a fake host; returns what the launcher did, in order."""
+        monkeypatch.setenv("HF_HOME", "/hf")
+        sys.modules["tt_kernel"].container.hf_home = lambda: Path("/hf")
+        monkeypatch.setattr(runner, "_require_ready_host", lambda **kw: None)
+        monkeypatch.setattr(runner, "_thin_server_pid", lambda repo_id: None)
+        monkeypatch.setattr(runner, "_download_progress", lambda *a: contextlib.nullcontext())
+        monkeypatch.setattr(runner, "_tt_model", lambda *argv: "")
+        monkeypatch.setattr(runner, "_THIN_START_TIMEOUT_SECONDS", start_timeout)
+        monkeypatch.setattr(runner.time, "sleep", lambda s: None)
+        order, started = [], {}
+        pipe = _Pipe(order)
+
+        def popen(argv, **kw):
+            started["id"] = argv[argv.index("--id") + 1]
+            order.append("started")
+            return types.SimpleNamespace(stdin=pipe, poll=lambda: None)
+
+        def running():
+            order.append("polled")
+            return [{"id": started["id"]}] if lists_itself else []
+
+        monkeypatch.setattr(runner.subprocess, "Popen", popen)
+        monkeypatch.setattr(runner.bare_metal, "running_servers", running)
+        args = types.SimpleNamespace(repo_id="ns/m", profile=None, port=20001,
+                                     device_id="0,1,2,3", no_weights=False, wait_ready=False,
+                                     job_id="job1")
+        return args, order, pipe
+
+    def test_the_engine_is_committed_only_once_the_host_is_listed(self, fake_tt_kernel,
+                                                                  monkeypatch, events):
+        args, order, pipe = self._serve(monkeypatch, fake_tt_kernel, lists_itself=True)
+        assert runner._serve_thin(args, self._manifest(), installed=True) == 0
+        assert order == ["started", "polled", "wrote", "closed"]
+        assert pipe.data == runner.bare_metal.COMMIT
+
+    def test_a_host_that_never_lists_itself_is_never_committed(self, fake_tt_kernel,
+                                                               monkeypatch, events):
+        args, order, pipe = self._serve(monkeypatch, fake_tt_kernel, lists_itself=False,
+                                        start_timeout=-1)
+        with pytest.raises(RuntimeError, match="did not start"):
+            runner._serve_thin(args, self._manifest(), installed=True)
+        assert pipe.data == b""
+        assert order[-1] == "closed"  # the host sees its launcher go and stands down
+
+    def test_a_host_gone_before_it_can_be_committed_is_a_failed_start(self, fake_tt_kernel,
+                                                                     monkeypatch, events):
+        args, _, pipe = self._serve(monkeypatch, fake_tt_kernel, lists_itself=True)
+
+        def gone(data):
+            raise BrokenPipeError()
+
+        pipe.write = gone
+        with pytest.raises(RuntimeError, match="stopped before it could start"):
+            runner._serve_thin(args, self._manifest(), installed=True)
+
+    def _stop(self, monkeypatch, listings, pid=None):
+        listings = iter(listings)
+        monkeypatch.setattr(runner.bare_metal, "running_servers", lambda: next(listings))
+        monkeypatch.setattr(runner, "_thin_server_pid", lambda repo_id: pid)
+        monkeypatch.setattr(runner.time, "sleep", lambda s: None)
+        killed, ran = [], []
+        monkeypatch.setattr(runner.os, "kill", lambda p, sig: killed.append((p, sig)))
+        monkeypatch.setattr(runner, "_tt_model", lambda *argv: ran.append(argv) or "")
+        return killed, ran
+
+    def test_stop_terminates_the_host_and_waits_for_it(self, monkeypatch, events):
+        server = {"id": "a", "repo_id": "ns/m", "pid": 42}
+        killed, ran = self._stop(monkeypatch, [[server], [server], []], pid=7)
+
+        assert runner._stop_thin("ns/m", self._manifest()) == 0
+        assert (killed, ran) == ([(42, signal.SIGTERM)], [])
+        result = events[-1][1]
+        assert (result["was_running"], result["clean_shutdown"]) == (True, True)
+
+    def test_a_host_that_outlives_the_stop_is_an_error(self, monkeypatch, events):
+        server = {"id": "a", "repo_id": "ns/m", "pid": 42}
+        self._stop(monkeypatch, itertools.repeat([server]))
+        monkeypatch.setattr(runner, "_THIN_STOP_TIMEOUT_SECONDS", 0)
+        with pytest.raises(RuntimeError, match="did not stop"):
+            runner._stop_thin("ns/m", self._manifest())
+
+    def test_a_server_started_outside_studio_is_left_to_tt_model(self, monkeypatch, events):
+        killed, ran = self._stop(monkeypatch, [[]], pid=7)
+
+        assert runner._stop_thin("ns/m", self._manifest()) == 0
+        assert (killed, ran) == ([], [("stop", "ns/m")])
+        assert events[-1][1]["was_running"]
+
+
 class TestHubErrorClassification:
     """Only a failure from talking to the Hub is reworded as one.
 
@@ -414,6 +723,20 @@ class TestDownloadProgress:
         assert runner.tempfile.tempdir == before
         assert not staging.exists()
 
+    def test_release_staging_restores_tempdir_before_deleting_directory(self, monkeypatch):
+        monkeypatch.setattr(runner, "_DownloadMonitor", _IdleMonitor)
+        before = runner.tempfile.tempdir
+        with runner._download_progress("ns/bundle", object()) as release_staging:
+            staging = Path(runner.tempfile.gettempdir())
+            assert staging.exists()
+            assert runner.tempfile.tempdir == str(staging)
+            release_staging()
+            assert not staging.exists()
+            assert runner.tempfile.tempdir == before
+            # Verify temp files can be created without FileNotFoundError
+            with runner.tempfile.NamedTemporaryFile() as tf:
+                assert Path(tf.name).exists()
+
 
 class _IdleMonitor:
     def __init__(self, *args):
@@ -494,3 +817,214 @@ def test_parser_accepts_hub_names():
 def test_serve_joins_studio_network_at_creation():
     argv = runner._on_studio_network(["docker", "run", "--detach", "image"])
     assert argv == ["docker", "run", "--network", runner.STUDIO_NETWORK, "--detach", "image"]
+
+
+class TestCancelStagingCleanup:
+    """Cancelling a serve mid-pull kills the download child and deletes /tmp staging."""
+
+    @staticmethod
+    def _write_stub_tt_kernel(root: Path, *, mode: str) -> Path:
+        pkg = root / "tt_kernel"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text("MANIFEST_NAME = 'manifest.json'\nfrom . import localdb\n")
+        (pkg / "localdb.py").write_text("get = lambda repo_id: {}\n")
+        (pkg / "manifest.py").write_text(
+            "import json\n"
+            "from types import SimpleNamespace\n"
+            "THIN_KINDS = frozenset()\n"
+            "class Manifest:\n"
+            "    def __init__(self, data=None):\n"
+            "        self.name = 'bundle'\n"
+            "        self.arch = 'blackhole'\n"
+            "        self.weights = None\n"
+            "        self.is_container = True\n"
+            "        self.is_thin = False\n"
+            "        self.container = SimpleNamespace(\n"
+            "            kind='vllm-plugin',\n"
+            "            resolve_profile=lambda name=None: SimpleNamespace(\n"
+            "                name=name or 'default', hardware='p150', mesh_device='P150',\n"
+            "                port=8000, model_copy=lambda update=None: SimpleNamespace(\n"
+            "                    name=name or 'default', hardware='p150', mesh_device='P150',\n"
+            "                    port=(update or {}).get('port', 8000),\n"
+            "                ),\n"
+            "            ),\n"
+            "        )\n"
+            "    def to_json(self):\n"
+            "        return json.dumps({'name': self.name})\n"
+            "    @classmethod\n"
+            "    def from_json(cls, raw):\n"
+            "        return cls(json.loads(raw))\n"
+        )
+        (pkg / "container_manifest.py").write_text(
+            "hardware_chip_count = lambda hw: 1\n"
+        )
+        (pkg / "launchers.py").write_text(
+            "KINDS = {'vllm-plugin': object()}\n"
+        )
+        (pkg / "container.py").write_text(
+            "from pathlib import Path\n"
+            "import os\n"
+            "preflight = lambda need_devices=True, rootless=None: []\n"
+            "pick_free_devices = lambda count: [0]\n"
+            "ensure_devices_free = lambda ids: None\n"
+            "image_ref = lambda m: 'tt-model/bundle:tag'\n"
+            "image_present = lambda ref: False\n"
+            "hf_home = lambda: Path(os.environ['TMPDIR']) / 'hf'\n"
+        )
+        (pkg / "hub.py").write_text(
+            "from .manifest import Manifest\n"
+            "_REPO_TYPE = 'model'\n"
+            "fetch_manifest = lambda repo_id, rev=None: Manifest()\n"
+            "def classify_hub_error(exc, repo_id):\n"
+            "    return {\n"
+            "        'cause': 'gated repo',\n"
+            "        'detail': 'request access',\n"
+            "        'evidence': '403',\n"
+            "        'actions': ['accept terms'],\n"
+            "    }\n"
+        )
+        if mode == "hang":
+            pull_body = (
+                "    with ThreadPoolExecutor(max_workers=2) as pool:\n"
+                "        def _worker():\n"
+                "            pid_file = os.environ.get('STUB_PULL_PID_FILE')\n"
+                "            if pid_file:\n"
+                "                Path(pid_file).write_text(str(os.getpid()))\n"
+                "            part = Path(tempfile.gettempdir()) / 'nested' / 'partial.bin'\n"
+                "            part.parent.mkdir(parents=True, exist_ok=True)\n"
+                "            part.write_bytes(b'x' * 1024)\n"
+                "            for _ in range(600):\n"
+                "                time.sleep(0.05)\n"
+                "        fut = pool.submit(_worker)\n"
+                "        fut.result()\n"
+            )
+        else:
+            pull_body = (
+                "    err = type('GatedRepoError', (Exception,), "
+                "{'__module__': 'huggingface_hub.errors'})('403')\n"
+                "    raise err\n"
+            )
+        (pkg / "container_cli.py").write_text(
+            "import os, tempfile, time\n"
+            "from concurrent.futures import ThreadPoolExecutor\n"
+            "from pathlib import Path\n"
+            "parse_device_id = lambda raw, *, chip_count, profile_name: None\n"
+            "load_pulled = lambda repo_id: None\n"
+            "def pull_container(repo_id, rev, manifest, *, no_weights=False):\n"
+            + pull_body
+        )
+        return root
+
+    @staticmethod
+    def _spawn_serve(stub_root: Path, tmp_root: Path, *, extra_env=None):
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(stub_root)
+        env["TMPDIR"] = str(tmp_root)
+        env["TEMP"] = str(tmp_root)
+        env["TMP"] = str(tmp_root)
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.Popen(
+            [sys.executable, str(runner.__file__), "serve", "ns/bundle"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            start_new_session=True,
+        )
+
+    @staticmethod
+    def _wait_for_staging(proc: subprocess.Popen, *, require_file: bool = True):
+        staging: Path | None = None
+        events = []
+        deadline = time.monotonic() + 10
+        assert proc.stdout is not None
+        while time.monotonic() < deadline:
+            line = proc.stdout.readline()
+            if not line:
+                if proc.poll() is not None:
+                    break
+                continue
+            event = json.loads(line)
+            events.append(event)
+            if event.get("event") == "staging":
+                staging = Path(event["path"])
+                if not require_file:
+                    return staging, events
+                break
+        assert staging is not None, f"staging event missing; events={events}"
+        part = staging / "nested" / "partial.bin"
+        while time.monotonic() < deadline:
+            if part.exists():
+                return staging, events
+            assert proc.poll() is None, "serve exited prematurely while waiting for partial.bin"
+            time.sleep(0.02)
+        raise AssertionError(f"{part} was not created before deadline")
+
+    def test_sigterm_process_group_cleans_staging_without_waiting_on_threads(self, tmp_path):
+        stub_root = self._write_stub_tt_kernel(tmp_path / "stubs", mode="hang")
+        tmp_root = tmp_path / "tmp"
+        tmp_root.mkdir()
+        proc = self._spawn_serve(stub_root, tmp_root)
+        try:
+            staging, events = self._wait_for_staging(proc)
+            assert staging.parent == tmp_root
+            assert staging.name.startswith("tt-studio-bundle-")
+
+            os.killpg(proc.pid, signal.SIGTERM)
+            rc = proc.wait(timeout=5)
+            remaining = [json.loads(ln) for ln in proc.stdout.read().splitlines() if ln.strip()]
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+
+        assert rc == 128 + signal.SIGTERM
+        assert not staging.exists()
+        assert list(tmp_root.glob("tt-studio-bundle-*")) == []
+        assert not any(e.get("event") == "error" for e in events + remaining)
+
+    def test_sigterm_parent_pid_terminates_pull_child_and_cleans_staging(self, tmp_path):
+        stub_root = self._write_stub_tt_kernel(tmp_path / "stubs", mode="hang")
+        tmp_root = tmp_path / "tmp"
+        tmp_root.mkdir()
+        pid_file = tmp_path / "pull.pid"
+        proc = self._spawn_serve(
+            stub_root, tmp_root, extra_env={"STUB_PULL_PID_FILE": str(pid_file)}
+        )
+        try:
+            staging, _ = self._wait_for_staging(proc)
+            child_pid = int(pid_file.read_text())
+
+            proc.terminate()
+            rc = proc.wait(timeout=5)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+
+        assert rc == 128 + signal.SIGTERM
+        assert not staging.exists()
+        with pytest.raises(ProcessLookupError):
+            os.kill(child_pid, 0)
+
+    def test_pull_subprocess_preserves_classified_hub_error_and_cleans_staging(self, tmp_path):
+        stub_root = self._write_stub_tt_kernel(tmp_path / "stubs", mode="hub_error")
+        tmp_root = tmp_path / "tmp"
+        tmp_root.mkdir()
+        proc = self._spawn_serve(stub_root, tmp_root)
+        try:
+            stdout, stderr = proc.communicate(timeout=10)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+
+        assert proc.returncode == 1, stderr
+        events = [json.loads(ln) for ln in stdout.splitlines() if ln.strip()]
+        staging_event = next(e for e in events if e.get("event") == "staging")
+        error_event = next(e for e in events if e.get("event") == "error")
+        assert error_event["message"] == "gated repo"
+        assert error_event["detail"] == "request access"
+        assert error_event["actions"] == ["accept terms"]
+        assert not Path(staging_event["path"]).exists()

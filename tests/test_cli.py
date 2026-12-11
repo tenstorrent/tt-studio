@@ -50,7 +50,7 @@ class TestCli(unittest.TestCase):
         for flag in ("--dev", "--stop", "--purge-all", "--purge-model", "--help-env",
                      "--no-sudo", "--logs", "--info", "--uninstall", "--switch",
                      "--build-images", "--no-clear", "--auto-deploy", "--browser",
-                     "--json-events", "--json"):
+                     "--json-events", "--json", "--logo"):
             self.assertIn(flag, output_without_ansi)
 
     def test_info_flag_dispatches_to_ready_panel(self):
@@ -58,6 +58,26 @@ class TestCli(unittest.TestCase):
             result = runner.invoke(M.app, ["--info"])
         self.assertEqual(result.exit_code, 0)
         ready.assert_called_once()
+
+    def test_logo_flag_dispatches_with_theme(self):
+        for argv, theme in ((["--logo"], "teal"), (["--logo", "mint"], "mint"),
+                            (["--logo=PURPLE"], "purple"), (["--logo", "-v"], "teal")):
+            with patch("tt_setup.logo.run_logo", return_value=0) as spin:
+                result = runner.invoke(M.app, _cli_args._normalize_argv(argv))
+            self.assertEqual(result.exit_code, 0, argv)
+            spin.assert_called_once_with(theme)
+
+    def test_no_intro_flag_reaches_run_args(self):
+        for argv, expected in (([], False), (["--no-intro"], True)):
+            with patch.object(_cli_args, "_run") as run:
+                result = runner.invoke(M.app, argv)
+            self.assertEqual(result.exit_code, 0)
+            self.assertIs(run.call_args[0][0].no_intro, expected)
+
+    def test_logo_rejects_unknown_theme(self):
+        result = runner.invoke(M.app, ["--logo", "magenta"])
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("isn't a logo theme", result.output)
 
     def test_qb2_defaults_false_and_honors_true(self):
         # IS_QB2 is opt-in: unset defaults to false so the strict QB2 check only
@@ -125,6 +145,21 @@ class TestCli(unittest.TestCase):
         ns = cleanup.call_args[0][0]
         self.assertTrue(ns.cleanup_all)
         self.assertTrue(ns.cleanup)
+
+    def test_all_installs_flag_reaches_cleanup_resources(self):
+        with patch.object(_cli_run, "cleanup_resources") as cleanup:
+            result = runner.invoke(M.app, ["--purge-all", "--yes", "--all-installs"])
+        self.assertEqual(result.exit_code, 0)
+        ns = cleanup.call_args[0][0]
+        self.assertTrue(ns.all_installs)
+        self.assertTrue(ns.yes)
+        with patch.object(_cli_run, "cleanup_resources") as cleanup:
+            runner.invoke(M.app, ["--purge-all", "--yes"])
+        self.assertFalse(cleanup.call_args[0][0].all_installs)
+
+    def test_all_installs_is_documented_in_help(self):
+        output = re.sub(r"\x1b\[[0-9;]*m", "", runner.invoke(M.app, ["--help"]).output)
+        self.assertIn("--all-installs", output)
 
     def test_deprecated_cleanup_alias_still_works_and_warns(self):
         with patch.object(_cli_run, "cleanup_resources") as cleanup:
@@ -1154,3 +1189,58 @@ class TestStopModels(unittest.TestCase):
              patch.object(_cli_stop, "ask", return_value=""):
             rc = _cli_stop.stop_models(args, base="http://x", fetch=lambda b: _DEPLOYED_PAYLOAD, stream=None)
         self.assertEqual(rc, 0)
+
+
+class TestRunBranchDecisions(unittest.TestCase):
+    def test_checkout_only_flags_detection(self):
+        for flag_attr, expected_flag in (
+            ("dev", "--dev"),
+            ("switch", "--switch"),
+            ("make_rc_branch", "--make-rc-branch"),
+            ("update_rc_branch", "--update-rc-branch"),
+            ("merge_rc_branch", "--merge-rc-branch"),
+            ("check_headers", "--check-headers"),
+            ("add_headers", "--add-headers"),
+        ):
+            val = "target" if flag_attr in ("switch", "make_rc_branch") else True
+            args = _cli_args._build_args(**{flag_attr: val})
+            self.assertEqual(_cli_run._checkout_only_flag(args), expected_flag)
+
+        args_normal = _cli_args._build_args()
+        self.assertIsNone(_cli_run._checkout_only_flag(args_normal))
+
+    def test_refuse_checkout_only_flag(self):
+        with patch.object(_cli_run.console, "print") as mock_print:
+            self.assertEqual(_cli_run._refuse_checkout_only_flag("--switch"), 1)
+            self.assertTrue(mock_print.called)
+
+        with patch.object(_cli_run.console, "print") as mock_print:
+            self.assertEqual(_cli_run._refuse_checkout_only_flag("--dev"), 1)
+            self.assertTrue(mock_print.called)
+
+    def test_finish_pip_uninstall(self):
+        with tempfile.TemporaryDirectory() as root:
+            # Case 1: with marker -> unlinks directory
+            with patch.object(_cli_run, "TT_STUDIO_ROOT", root), \
+                 patch.object(_cli_run.install_mode, "read_marker", return_value="1.0.0"), \
+                 patch.object(_cli_run.console, "print"):
+                _cli_run._finish_pip_uninstall()
+                self.assertFalse(os.path.exists(root))
+
+        with tempfile.TemporaryDirectory() as root:
+            # Case 2: without marker -> does not unlink directory
+            with patch.object(_cli_run, "TT_STUDIO_ROOT", root), \
+                 patch.object(_cli_run.install_mode, "read_marker", return_value=None), \
+                 patch.object(_cli_run.console, "print"):
+                _cli_run._finish_pip_uninstall()
+                self.assertTrue(os.path.exists(root))
+
+    def test_run_pip_install_refuses_checkout_only_flag(self):
+        args = _cli_args._build_args(dev=True)
+        with patch.object(_cli_run.install_mode, "is_pip_install", return_value=True), \
+             patch.object(_cli_run, "_refuse_checkout_only_flag", return_value=1) as mock_refuse, \
+             self.assertRaises(SystemExit) as cm:
+            _cli_run._run(args)
+        self.assertEqual(cm.exception.code, 1)
+        mock_refuse.assert_called_once_with("--dev")
+
