@@ -84,7 +84,13 @@ class DockerControlClient:
             "Content-Type": "application/json"
         }
 
-    def _request(self, method: str, endpoint: str, **kwargs) -> requests.Response:
+    def _request(
+        self,
+        method: str,
+        endpoint: str,
+        quiet_unreachable: bool = False,
+        **kwargs,
+    ) -> requests.Response:
         """Make an authenticated request to the docker-control-service"""
         url = f"{self.url}{endpoint}"
         headers = self._get_headers()
@@ -99,18 +105,30 @@ class DockerControlClient:
             response.raise_for_status()
             return response
         except requests.exceptions.RequestException as e:
-            logger.error(f"Docker Control Service request failed: {method} {url} - {e}")
+            # Polling callers that already dampen outage logs pass quiet_unreachable=True
+            # so repeated transport failures don't spam ERROR every few seconds.
+            if quiet_unreachable and is_service_unreachable(e):
+                logger.debug(f"Docker Control Service unreachable: {method} {url} - {e}")
+            else:
+                logger.error(f"Docker Control Service request failed: {method} {url} - {e}")
             raise
 
     # Container operations
 
-    def list_containers(self, all: bool = False, filters: Optional[Dict] = None) -> List[Dict]:
+    def list_containers(
+        self,
+        all: bool = False,
+        filters: Optional[Dict] = None,
+        quiet_unreachable: bool = False,
+    ) -> List[Dict]:
         """
         List containers
 
         Args:
             all: Include stopped containers
             filters: Filter results (e.g., {"name": "my_container"})
+            quiet_unreachable: Log transport unreachability at DEBUG instead of ERROR
+                when the caller already handles and dampens outage logging
 
         Returns:
             List of container information dicts
@@ -121,7 +139,12 @@ class DockerControlClient:
         if filters:
             params["filters"] = filters
 
-        response = self._request("GET", "/api/v1/containers", params=params)
+        response = self._request(
+            "GET",
+            "/api/v1/containers",
+            params=params,
+            quiet_unreachable=quiet_unreachable,
+        )
         return response.json()
 
     def get_container(self, container_id: str) -> Dict:

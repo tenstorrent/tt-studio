@@ -320,6 +320,83 @@ test.describe("register model page", () => {
     await expect(registerButton(page)).toBeDisabled();
   });
 
+  test("explains when docker-control is unreachable", async ({ page }) => {
+    const errors = collectPageErrors(page);
+    await mockRegisterEndpoints(page, { containers: [] });
+    await page.route("**/docker-api/discover-containers/", (route) =>
+      route.fulfill({
+        ...json([]),
+        headers: {
+          "X-Docker-Control-Status": "unreachable",
+          "Access-Control-Expose-Headers": "X-Docker-Control-Status",
+        },
+      })
+    );
+    await page.goto("/register-model");
+
+    await expect(page.getByText("Docker Control Unavailable")).toBeVisible();
+    await expect(
+      page.getByText(/Cannot reach docker-control-service/)
+    ).toBeVisible();
+    await expect(
+      page.getByText(/No unregistered model containers found/)
+    ).toHaveCount(0);
+    await expect(toast(page, "Failed to discover containers")).toHaveCount(0);
+    await expect(registerButton(page)).toBeDisabled();
+    expect(errors).toEqual([]);
+  });
+
+  test("explains when docker-control is unconfigured", async ({ page }) => {
+    const errors = collectPageErrors(page);
+    await mockRegisterEndpoints(page, { containers: [] });
+    await page.route("**/docker-api/discover-containers/", (route) =>
+      route.fulfill({
+        ...json([]),
+        headers: {
+          "X-Docker-Control-Status": "unconfigured",
+          "Access-Control-Expose-Headers": "X-Docker-Control-Status",
+        },
+      })
+    );
+    await page.goto("/register-model");
+
+    await expect(page.getByText("Docker Control Disabled")).toBeVisible();
+    await expect(page.getByText(/--skip-docker-control/)).toBeVisible();
+    await expect(
+      page.getByText(/No unregistered model containers found/)
+    ).toHaveCount(0);
+    await expect(registerButton(page)).toBeDisabled();
+    expect(errors).toEqual([]);
+  });
+
+  test("recovers container list on Refresh after docker-control outage", async ({
+    page,
+  }) => {
+    const errors = collectPageErrors(page);
+    let attempt = 0;
+    await mockRegisterEndpoints(page);
+    await page.route("**/docker-api/discover-containers/", (route) => {
+      attempt += 1;
+      if (attempt === 1) {
+        return route.fulfill({
+          ...json([]),
+          headers: {
+            "X-Docker-Control-Status": "unreachable",
+            "Access-Control-Expose-Headers": "X-Docker-Control-Status",
+          },
+        });
+      }
+      return route.fulfill(json(CONTAINERS));
+    });
+    await page.goto("/register-model");
+
+    await expect(page.getByText("Docker Control Unavailable")).toBeVisible();
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await expect(checkbox(page, /vllm-llama/)).toBeVisible();
+    await expect(page.getByText("Docker Control Unavailable")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
   test("Back returns to deployments", async ({ page }) => {
     await mockRegisterEndpoints(page);
     await page.goto("/register-model");

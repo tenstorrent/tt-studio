@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { useCallback, useEffect, useState } from "react";
+import { Admonition } from "@tenstorrent/vesper/admonition";
 import { Button } from "@tenstorrent/vesper/button";
 import { Checkbox } from "@tenstorrent/vesper/checkbox";
 import { Reset, Spinner } from "@tenstorrent/vesper/icons";
@@ -9,11 +10,12 @@ import { Skeleton } from "@tenstorrent/vesper/skeleton";
 import { addToast } from "@tenstorrent/vesper/toast";
 import { Typography } from "@tenstorrent/vesper/typography";
 import {
-  discoverContainers,
+  discoverContainersWithStatus,
   fetchModelCatalog,
   registerExternalModel,
   type CatalogModel,
   type DiscoveredContainer,
+  type DockerControlDiscoveryStatus,
 } from "@/src/api/modelsDeployedApis";
 import { cn } from "@/src/lib/utils";
 import { EmptyPill } from "@/src/vesper/components/empty-pill";
@@ -23,6 +25,8 @@ import { ContainerRow } from "./container-row";
 /** Pick running containers and register them with TT-Studio. */
 export function RegisterForm({ onSuccess }: { onSuccess(): void }) {
   const [containers, setContainers] = useState<DiscoveredContainer[]>([]);
+  const [dockerControlStatus, setDockerControlStatus] =
+    useState<DockerControlDiscoveryStatus>("ok");
   const [loadingContainers, setLoadingContainers] = useState(true);
   // Catalog for HF model ID matching
   const [catalog, setCatalog] = useState<CatalogModel[]>([]);
@@ -33,8 +37,10 @@ export function RegisterForm({ onSuccess }: { onSuccess(): void }) {
   const loadContainers = useCallback(async () => {
     setLoadingContainers(true);
     try {
-      const result = await discoverContainers();
+      const { containers: result, dockerControlStatus: controlStatus } =
+        await discoverContainersWithStatus();
       setContainers(result);
+      setDockerControlStatus(controlStatus);
       // Keep only selections whose container is still listed.
       setSelected(
         (prev) => new Set(result.map((c) => c.id).filter((id) => prev.has(id)))
@@ -42,6 +48,7 @@ export function RegisterForm({ onSuccess }: { onSuccess(): void }) {
     } catch {
       addToast({ variant: "danger", content: "Failed to discover containers" });
       setContainers([]);
+      setDockerControlStatus("ok");
     } finally {
       setLoadingContainers(false);
     }
@@ -187,14 +194,44 @@ export function RegisterForm({ onSuccess }: { onSuccess(): void }) {
         </div>
       ) : containers.length === 0 ? (
         <div className="flex flex-col items-center gap-vesper-4 rounded-vesper-2 border border-dashed border-vesper-border-secondary px-vesper-6 py-vesper-12 text-center">
-          <EmptyPill>No Containers Found</EmptyPill>
-          <Typography
-            variant="copy-sm"
-            className="max-w-md text-vesper-text-secondary"
-          >
-            No unregistered model containers found. Make sure the model's
-            container is running with its Tenstorrent devices.
-          </Typography>
+          {dockerControlStatus === "unreachable" ? (
+            <>
+              <EmptyPill>Docker Control Unavailable</EmptyPill>
+              <Admonition
+                variant="warning"
+                size="sm"
+                className="max-w-md text-left"
+              >
+                Cannot reach docker-control-service, so running containers
+                cannot be discovered right now. Check that the service is
+                running and click Refresh.
+              </Admonition>
+            </>
+          ) : dockerControlStatus === "unconfigured" ? (
+            <>
+              <EmptyPill>Docker Control Disabled</EmptyPill>
+              <Admonition
+                variant="info"
+                size="sm"
+                className="max-w-md text-left"
+              >
+                Docker control is not configured (for example, TT-Studio was
+                started with --skip-docker-control), so running containers
+                cannot be discovered.
+              </Admonition>
+            </>
+          ) : (
+            <>
+              <EmptyPill>No Containers Found</EmptyPill>
+              <Typography
+                variant="copy-sm"
+                className="max-w-md text-vesper-text-secondary"
+              >
+                No unregistered model containers found. Make sure the
+                model&apos;s container is running with its Tenstorrent devices.
+              </Typography>
+            </>
+          )}
         </div>
       ) : (
         <div className="flex flex-col gap-vesper-2">
