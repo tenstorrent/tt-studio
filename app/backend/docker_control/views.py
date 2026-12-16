@@ -2924,6 +2924,50 @@ class DeploymentHistoryView(APIView):
 
 
 _discovery_outage_logged = False
+_discovery_outage_lock = threading.Lock()
+
+
+def _enter_discovery_outage() -> bool:
+    """Mark discovery as in outage; return True only on the initial transition."""
+    global _discovery_outage_logged
+    with _discovery_outage_lock:
+        if _discovery_outage_logged:
+            return False
+        _discovery_outage_logged = True
+        return True
+
+
+def _clear_discovery_outage() -> None:
+    """Reset the discovery outage latch once docker-control responds."""
+    global _discovery_outage_logged
+    with _discovery_outage_lock:
+        _discovery_outage_logged = False
+
+
+def _discovery_outage_response(control_status: str, exc: BaseException) -> Response:
+    """Log a dampened outage diagnostic and return 200 [] with status header."""
+    if _enter_discovery_outage():
+        logger.warning(
+            "DiscoverContainersView: docker-control-service %s (%s); "
+            "returning empty candidate list until service is %s",
+            control_status,
+            exc,
+            "configured" if control_status == "unconfigured" else "restored",
+        )
+    else:
+        logger.debug(
+            "DiscoverContainersView: docker-control-service still %s (%s)",
+            control_status,
+            exc,
+        )
+    return Response(
+        [],
+        status=status.HTTP_200_OK,
+        headers={
+            "X-Docker-Control-Status": control_status,
+            "Access-Control-Expose-Headers": "X-Docker-Control-Status",
+        },
+    )
 
 
 class DiscoverContainersView(APIView):
@@ -2939,27 +2983,16 @@ class DiscoverContainersView(APIView):
     _INFRA_PREFIXES = INFRA_CONTAINER_PREFIXES
 
     def get(self, request, *args, **kwargs):
-        global _discovery_outage_logged
         try:
             docker_client = get_docker_client()
         except ValueError as e:
-            if not _discovery_outage_logged:
-                _discovery_outage_logged = True
-                logger.warning(
-                    "DiscoverContainersView: docker-control-service unconfigured (%s); "
-                    "returning empty candidate list until service is configured",
-                    e,
-                )
-            else:
-                logger.debug("DiscoverContainersView: docker-control-service still unconfigured (%s)", e)
-            return Response([], status=status.HTTP_200_OK)
+            return _discovery_outage_response("unconfigured", e)
 
         try:
-            response = docker_client.list_containers(all=False)
+            response = docker_client.list_containers(all=False, quiet_unreachable=True)
             containers_list = response.get("containers", []) if isinstance(response, dict) else []
 
-            if _discovery_outage_logged:
-                _discovery_outage_logged = False
+            _clear_discovery_outage()
 
             # Containers already tracked as running/starting deployments are excluded (they're registered/managed)
             registered_ids = set()
@@ -3024,17 +3057,11 @@ class DiscoverContainersView(APIView):
 
         except Exception as e:
             if is_service_unreachable(e):
-                if not _discovery_outage_logged:
-                    _discovery_outage_logged = True
-                    logger.warning(
-                        "DiscoverContainersView: docker-control-service unreachable (%s); "
-                        "returning empty candidate list until service is restored",
-                        e,
-                    )
-                else:
-                    logger.debug("DiscoverContainersView: docker-control-service still unreachable (%s)", e)
-                return Response([], status=status.HTTP_200_OK)
+                return _discovery_outage_response("unreachable", e)
 
+            # Service answered (e.g. HTTP 401/500) or failed internally; clear any prior
+            # outage latch so a future transport outage still logs a fresh warning.
+            _clear_discovery_outage()
             logger.error(f"Error discovering containers: {e}")
             return Response(
                 {"status": "error", "message": str(e)},
