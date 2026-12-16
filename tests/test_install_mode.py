@@ -72,16 +72,21 @@ class TestDataRoot(unittest.TestCase):
 class TestVersionMapping(unittest.TestCase):
     def test_release_versions_map_to_tags(self):
         self.assertEqual(M.release_tag("2.12.0"), "v2.12.0")
-        # Pre-releases map back to the hyphenated git tag the images use.
-        self.assertEqual(M.release_tag("2.12.0rc1"), "v2.12.0-rc1")
+        # Betas map to the git tag the images are pushed under.
+        self.assertEqual(M.release_tag("2.14.0b1"), "v2.14.0b1")
 
     def test_dev_and_local_builds_have_no_release_tag(self):
         for v in ("2.12.1.dev3+g0f1947b", "0.0.0+dev.test.build", "2.12.0+local", ""):
             self.assertEqual(M.release_tag(v), "", v)
 
+    def test_non_beta_prereleases_have_no_release_tag(self):
+        # Only X.Y.Z and X.Y.ZbN are released (check_release_tag.py).
+        for v in ("2.12.0rc1", "2.12.0a1", "2.12.0.post1"):
+            self.assertEqual(M.release_tag(v), "", v)
+
     def test_image_tag(self):
         self.assertEqual(M.image_tag("2.12.0"), "v2.12.0")
-        self.assertEqual(M.image_tag("2.12.0rc1"), "v2.12.0-rc1")
+        self.assertEqual(M.image_tag("2.14.0b1"), "v2.14.0b1")
         # Never-published but valid Docker tag: '+' isn't allowed in tags.
         self.assertEqual(M.image_tag("2.12.1.dev3+g0f1947b"), "v2.12.1.dev3-g0f1947b")
 

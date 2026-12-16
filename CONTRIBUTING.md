@@ -159,7 +159,9 @@ We actively welcome your pull requests! To ensure quality contributions, any cod
 
 ### **4. Git Tagging**
 
-- **Tags are created in `main`** to mark production releases.
+- **Tags are created in `main`** to mark production releases. A beta
+  (`vX.Y.ZbN`) is tagged at the head of its own `rc-vX.Y.ZbN` branch instead;
+  see [Releases](#releases).
 - **Semantic versioning** (e.g., `v1.0.0`) is used to track different versions.
 - Pushing a `v*` tag (or publishing a GitHub release) triggers the
   **Publish images** workflow, which builds the backend, frontend,
@@ -169,9 +171,24 @@ We actively welcome your pull requests! To ensure quality contributions, any cod
   branches; ad-hoc publishes go through the workflow's manual dispatch with
   its explicit `push` input.
 - The same tag push triggers the **Publish PyPI package** workflow: a
-  `vX.Y.Z` tag publishes `tt-studio` X.Y.Z to PyPI (a `vX.Y.Z-rcN` tag goes to
-  TestPyPI). The package version comes from the tag, so there is nothing to
-  bump by hand. See [dev-docs/pip-package.md](dev-docs/pip-package.md).
+  `vX.Y.Z` tag publishes `tt-studio` X.Y.Z to PyPI, and a `vX.Y.ZbN` beta tag
+  publishes it as a pre-release. Any other tag is refused. The package version
+  comes from the tag, so there is nothing to bump by hand. See
+  [dev-docs/pip-package.md](dev-docs/pip-package.md).
+
+---
+
+## **Releases**
+
+TT Studio has two release channels: **stable** (`X.Y.Z`) and **beta**
+(`X.Y.ZbN`, a pre-release that pip, uv and the `latest` image tag skip). Both
+ship from short-lived `rc-v<version>` branches, and TT Studio releases last on
+the tt-model-manager → tt-cli → tt-studio release train.
+
+- [dev-docs/release-branches.md](dev-docs/release-branches.md): how a release
+  is cut, what each tag publishes, and what the workflows check.
+- [dev-docs/beta-releases.md](dev-docs/beta-releases.md): cutting a beta and
+  installing one to test it.
 
 ---
 
