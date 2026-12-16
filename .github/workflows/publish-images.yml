@@ -4,23 +4,21 @@ name: Publish images
 # ghcr.io/tenstorrent/tt-studio/* so run.py can pull prebuilt images instead of
 # building on every fresh checkout (tt_setup/image_source.py is the consumer).
 #
-# Publishing is deliberately release-only: a v* tag push or a published GitHub
-# release pushes <vX.Y.Z>, latest, and sha-<12> tags. workflow_dispatch builds
-# everything as a dry run by default; its `push` input allows an explicit ad-hoc
-# publish (sha-<12> of the dispatched ref). Nothing publishes from dev or
-# feature branches automatically.
+# Publishing is deliberately release-only: a v* tag push publishes <vX.Y.Z>,
+# latest, and sha-<12> tags. workflow_dispatch builds everything as a dry run by
+# default; its `push` input publishes sha-<12> only when dispatched from main
+# (OSPO-1227) and fails on any other ref. Nothing publishes from dev or feature
+# branches.
 #
-# Caveat: tags/releases created by another workflow using the default
-# GITHUB_TOKEN do not trigger this workflow (GitHub suppresses recursive
-# triggers). If release tagging is ever automated, that workflow must call this
-# one via workflow_call or push the tag with a PAT.
+# Caveat: tags created by another workflow using the default GITHUB_TOKEN do
+# not trigger this workflow (GitHub suppresses recursive triggers). If release
+# tagging is ever automated, that workflow must call this one via workflow_call
+# or push the tag with a PAT.
 
 on:
   push:
     tags:
       - "v*"
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       push:
@@ -108,7 +106,6 @@ jobs:
           MATRIX_BUILD_ARGS: ${{ matrix.build_args }}
           CACHE_KIND: ${{ matrix.cache }}
           CACHE_SCOPE: ${{ matrix.cache_scope }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
           DISPATCH_PUSH: ${{ inputs.push }}
         run: |
           set -euo pipefail
@@ -121,9 +118,6 @@ jobs:
           case "$GITHUB_REF" in
             refs/tags/v*) VERSION="$GITHUB_REF_NAME" ;;
           esac
-          if [ "${{ github.event_name }}" = "release" ]; then
-            VERSION="$RELEASE_TAG"
-          fi
           if [ -n "$VERSION" ]; then
             TAGS="$TAGS,${IMG}:${VERSION},${IMG}:latest"
           fi
@@ -131,6 +125,10 @@ jobs:
           PUSH=true
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             PUSH="${DISPATCH_PUSH:-false}"
+            if [ "$PUSH" = "true" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "::error::Manual runs can only push images from main (got $GITHUB_REF)."
+              exit 1
+            fi
           fi
 
           if [ "$CACHE_KIND" = "registry" ]; then
