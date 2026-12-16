@@ -24,7 +24,13 @@ from tt_setup.image_source import CATALOG_PATH
 # by hand (HAND_OWNED_KEYS in sync_models_from_inference_server.py; a test keeps
 # the two in step). A diff carrying one is someone's own work, not regenerated
 # content.
-HAND_OWNED_KEYS = ("requires_dev_catalog", "inference_artifact_ref", "hand_owned")
+HAND_OWNED_KEYS = (
+    "requires_dev_catalog",
+    "inference_artifact_ref",
+    "hand_owned",
+    "excluded_boards",
+    "requires_iommu_passthrough",
+)
 
 
 def _git(*argv):
