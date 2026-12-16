@@ -145,14 +145,26 @@ _CATALOG = Path(__file__).parent / "community_catalog_enriched.json"
 _CATALOG_BUNDLED = Path(__file__).parent / "community_catalog_bundled.json"
 
 
-def is_verified_bundle(repo_id: str) -> bool:
-    """Whether ``repo_id`` is in the verified community catalog."""
+def _verified_rows() -> list:
     path = _CATALOG if _CATALOG.exists() else _CATALOG_BUNDLED
     try:
         rows = json.loads(path.read_text()).get("bundles") or []
     except (OSError, ValueError, AttributeError):
-        return False
-    return any(row.get("repo") == repo_id for row in rows)
+        return []
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def is_verified_bundle(repo_id: str) -> bool:
+    """Whether ``repo_id`` is in the verified community catalog."""
+    return any(row.get("repo") == repo_id for row in _verified_rows())
+
+
+def verified_bundle_repos() -> FrozenSet[str]:
+    """The verified community catalog's repo ids, lowercased (Hub ids are
+    case-insensitive; tt-cli compares them that way)."""
+    return frozenset(
+        row["repo"].lower() for row in _verified_rows() if isinstance(row.get("repo"), str)
+    )
 
 
 def parse_community_model_id(model_id: str) -> Tuple[str, Optional[str]]:

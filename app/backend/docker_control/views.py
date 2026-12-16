@@ -450,9 +450,46 @@ class HfLookupView(View):
 
         token = await asyncio.to_thread(get_hf_token)
         code, body = await hf_lookup.lookup(
-            request.GET.get("repo", ""), ContainersView.catalog_rows, token
+            request.GET.get("repo", ""),
+            ContainersView.catalog_rows,
+            token,
+            fits=_hardware_labels_fit,
         )
         return JsonResponse(body, status=code)
+
+
+def _hardware_labels_fit(labels, current_board, vllm=None):
+    """Whether any of ``labels`` (tt-cli / tt-model-manager hardware names such as
+    ``p300x2``) fits this board: True if one does, False if every label is known and
+    none does, None when that can't be told.
+
+    A vLLM model also fits the other four-chip Blackhole mesh (p150x4 on a P300x2),
+    as the catalog grants; other engines are built for their own mesh. ``vllm`` is
+    None when the engine is unknown, which leaves that case undecided.
+    """
+    from shared_config.community_model_config import devices_for_hardware
+
+    if not current_board or current_board == "unknown":
+        return None
+    board_devices = set(_BOARD_TO_DEVICE_CONFIGS.get(current_board, []))
+    undecided = False
+    for label in labels:
+        devices = devices_for_hardware(label)
+        if not devices:
+            undecided = True  # a label this map doesn't know
+            continue
+        if board_devices.intersection(devices):
+            return True
+        if vllm is not False and vllm_mesh_fallback_fits(
+            SimpleNamespace(device_configurations=devices, inference_engine="vllm"),
+            current_board,
+        ):
+            if vllm:
+                return True
+            undecided = True
+    if undecided or not labels:
+        return None
+    return False
 
 
 def _community_model_entries(current_board):
