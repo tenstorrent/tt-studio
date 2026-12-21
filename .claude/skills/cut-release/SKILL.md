@@ -88,9 +88,9 @@ https://github.com/tenstorrent/tt-studio/actions/workflows/publish-images.yml
 
 ## Gotchas
 
-- **Duplicate image build**: the tag push and the release-published event each
-  trigger Publish images; the runs are serialized and idempotent. Expected — don't
-  cancel or "fix" it.
+- **Images publish from the tag push only.** Publishing the GitHub release doesn't
+  trigger Publish images, and a manual run can only push images from `main`
+  (OSPO-1227).
 - **Tags must be pushed from a maintainer machine** (the flag does this). A tag
   pushed by a workflow with the default `GITHUB_TOKEN` would NOT trigger
   publishing.
