@@ -958,10 +958,14 @@ def get_next_service_port(start_port=20000, max_tries=1000):
 
 
 
-def get_managed_containers():
+def get_managed_containers(quiet_unreachable: bool = False):
     """get containers configured in model_config.py for LLM-studio management"""
     docker_client = get_docker_client()
-    response = docker_client.list_containers(all=False)
+    response = (
+        docker_client.list_containers(all=False, quiet_unreachable=True)
+        if quiet_unreachable
+        else docker_client.list_containers(all=False)
+    )
 
     # Extract containers array from response
     containers_list = response.get("containers", []) if isinstance(response, dict) else []
@@ -1155,8 +1159,8 @@ def parse_env_var_str(env_var_list):
     }
 
 
-def get_container_status():
-    containers = get_managed_containers()
+def get_container_status(quiet_unreachable: bool = False):
+    containers = get_managed_containers(quiet_unreachable=quiet_unreachable)
 
     # Build container_id → device slot lookup from deployment database
     device_id_lookup: dict = {}
@@ -1810,7 +1814,7 @@ def get_canonical_deployments():
     from datetime import timezone as _dt_timezone
 
     try:
-        live_containers = get_container_status()
+        live_containers = get_container_status(quiet_unreachable=True)
     except Exception as e:
         if is_service_unreachable(e):
             # No container listing means no evidence about anything. Serve the last 

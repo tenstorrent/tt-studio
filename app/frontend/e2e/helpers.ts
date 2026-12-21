@@ -29,6 +29,40 @@ export async function mockBackend(page: Page): Promise<void> {
   // the app layout on every page. Registered after the generic handler:
   // Playwright matches routes in reverse registration order, so these take
   // precedence.
+  // The marketplace answers with an object, not an array.
+  await page.route("**/models-api/marketplace/apps/**", (route) =>
+    route.fulfill(
+      json({
+        gateway_configured: true,
+        apps: [
+          {
+            id: "open-webui",
+            name: "Open WebUI",
+            tagline: "Chat with your deployed models",
+            category: "Chat",
+            kind: "container",
+            docs_url: "https://example.com/open-webui",
+            first_run_note: null,
+            status: "not_installed",
+            embedding_choice: true,
+            stt_choice: true,
+            tts_choice: true,
+            image_choice: true,
+          },
+          {
+            id: "cline",
+            name: "Cline",
+            tagline: "A coding agent for your editor",
+            category: "Code",
+            kind: "guide",
+            docs_url: "https://example.com/cline",
+            first_run_note: null,
+            status: "guide",
+          },
+        ],
+      })
+    )
+  );
   await page.route("**/docker-api/deployment-history/**", (route) =>
     route.fulfill(json({ status: "success", deployments: [], count: 0 }))
   );

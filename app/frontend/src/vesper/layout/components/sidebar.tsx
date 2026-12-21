@@ -4,6 +4,7 @@
 import { useMemo, useState, type ComponentType, type SVGProps } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
+  AIAgent,
   AIData,
   ClockCounterClockwise,
   Document,
@@ -17,6 +18,7 @@ import { IconButton } from "@tenstorrent/vesper/icon-button";
 import { Typography } from "@tenstorrent/vesper/typography";
 import { cn } from "@/src/lib/utils";
 import {
+  APPS_PATH,
   DEPLOYMENT_HISTORY_PATH,
   DEPLOYMENTS_PATH,
   HOMEPAGE_PATH,
@@ -25,8 +27,9 @@ import {
   WHATS_NEW_PATH,
 } from "@/src/routes/route-config";
 import { useDeployments } from "@/src/vesper/hooks/use-deployments";
-import type { DemoLink, DeploymentItem } from "@/src/vesper/types";
+import type { DeploymentItem } from "@/src/vesper/types";
 import {
+  ALL_DEMOS,
   getDemoIcon,
   getDemosForModelType,
   VOICE_AGENT_DEMO,
@@ -36,6 +39,8 @@ type SidebarItemConfig = {
   icon: ComponentType<SVGProps<SVGSVGElement>>;
   href: string;
   label: string;
+  /** Listed so the page is findable, but no running model can use it yet */
+  unavailable?: boolean;
 };
 
 const SIDEBAR_ITEMS: SidebarItemConfig[] = [
@@ -47,41 +52,23 @@ const SIDEBAR_ITEMS: SidebarItemConfig[] = [
     label: "Deployment History",
   },
   { icon: Document, href: KNOWLEDGE_BASE_PATH, label: "Knowledge Base" },
+  { icon: AIAgent, href: APPS_PATH, label: "Apps" },
 ];
-
-/** The order demo pages are listed in, whichever models power them. */
-const DEMO_ORDER = [
-  "/chat",
-  "/speech-to-text",
-  "/tts",
-  VOICE_AGENT_DEMO.href,
-  "/image-generation",
-  "/video-generation",
-  "/object-detection",
-  "/face-recognition",
-  "/ocr",
-  "/embedding",
-  "/training",
-];
-
-const demoRank = (href: string) => {
-  const index = DEMO_ORDER.indexOf(href);
-  return index === -1 ? DEMO_ORDER.length : index;
-};
 
 /**
- * One link per demo page that at least one active deployment can be used in.
- * The demo pages each have a model picker, so the links don't name a model.
+ * One link per demo page. A page is available when at least one active
+ * deployment can be used in it; the rest are still listed, dimmed. The demo
+ * pages each have a model picker, so the links don't name a model.
  */
 function useDemoLinks(items: DeploymentItem[]): SidebarItemConfig[] {
   return useMemo(() => {
     const active = items.filter(
       (item) => item.state === "active" && item.containerId
     );
-    const demos = new Map<string, DemoLink>();
+    const available = new Set<string>();
     for (const item of active) {
       for (const demo of getDemosForModelType(item.modelType, item.modelName)) {
-        if (!demos.has(demo.href)) demos.set(demo.href, demo);
+        available.add(demo.href);
       }
     }
     // the voice agent chains speech-to-text, an LLM and text-to-speech
@@ -90,15 +77,14 @@ function useDemoLinks(items: DeploymentItem[]): SidebarItemConfig[] {
         types.includes((item.modelType ?? "").toLowerCase())
       );
     if (has(["chat", "vlm"]) && has(["speech_recognition"]) && has(["tts"])) {
-      demos.set(VOICE_AGENT_DEMO.href, VOICE_AGENT_DEMO);
+      available.add(VOICE_AGENT_DEMO.href);
     }
-    return [...demos.values()]
-      .sort((a, b) => demoRank(a.href) - demoRank(b.href))
-      .map((demo) => ({
-        icon: getDemoIcon(demo.href),
-        href: demo.href,
-        label: demo.label,
-      }));
+    return ALL_DEMOS.map((demo) => ({
+      icon: getDemoIcon(demo.href),
+      href: demo.href,
+      label: demo.label,
+      unavailable: !available.has(demo.href),
+    }));
   }, [items]);
 }
 
@@ -159,13 +145,11 @@ export function Sidebar() {
             />
           ))}
         </div>
-        {demoLinks.length > 0 && (
-          <div className="border-t border-t-vesper-border-tertiary px-vesper-4 py-vesper-6 flex flex-col gap-vesper-3">
-            {demoLinks.map((item) => (
-              <SidebarItem key={item.href} collapsed={collapsed} {...item} />
-            ))}
-          </div>
-        )}
+        <div className="border-t border-t-vesper-border-tertiary px-vesper-4 py-vesper-6 flex flex-col gap-vesper-3">
+          {demoLinks.map((item) => (
+            <SidebarItem key={item.href} collapsed={collapsed} {...item} />
+          ))}
+        </div>
         <div className="px-vesper-4 pt-vesper-3 flex-1 flex flex-col justify-end">
           <div className="flex flex-col gap-vesper-3">
             <SidebarItem
@@ -203,6 +187,7 @@ function SidebarItem({
   icon: Icon,
   collapsed,
   badge,
+  unavailable,
 }: SidebarItemConfig & {
   collapsed: boolean;
   /** A dot on the icon: a deployment failed, or one is in progress */
@@ -215,11 +200,18 @@ function SidebarItem({
     <Link
       to={href}
       aria-label={collapsed ? label : undefined}
+      title={
+        unavailable ? `${label}: no running model can use this yet` : undefined
+      }
       className={cn(
         "flex items-center rounded-vesper-2 px-vesper-3 gap-vesper-3 h-10",
         active && "bg-vesper-tint-neutral-300 text-vesper-text-primary",
         !active &&
-          "text-vesper-text-secondary hover:bg-vesper-tint-neutral-200 hover:text-vesper-text-primary"
+          !unavailable &&
+          "text-vesper-text-secondary hover:bg-vesper-tint-neutral-200 hover:text-vesper-text-primary",
+        !active &&
+          unavailable &&
+          "text-vesper-text-tertiary hover:bg-vesper-tint-neutral-200 hover:text-vesper-text-secondary"
       )}
     >
       <span className="relative shrink-0">

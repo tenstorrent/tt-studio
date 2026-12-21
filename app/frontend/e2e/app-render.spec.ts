@@ -56,6 +56,10 @@ const ROUTES = [
   "/deployment-history",
   "/tts",
   "/video-generation",
+  "/apps",
+  "/register-model",
+  "/embedding",
+  "/training",
   "/settings",
   "/coding-agents",
 ];
@@ -75,6 +79,54 @@ test.describe("route smoke tests", () => {
       ).toEqual([]);
     });
   }
+});
+
+test.describe("sidebar navigation", () => {
+  test("lists every page, dimming demos that no running model can use", async ({
+    page,
+  }) => {
+    await mockBackend(page);
+    await page.goto("/");
+    await expectPageInLayout(page);
+
+    const nav = page.getByRole("navigation");
+    for (const label of [
+      "Hardware",
+      "Deployments",
+      "Deployment History",
+      "Knowledge Base",
+      "Apps",
+      "Chat",
+      "Speech to Text",
+      "Text to Speech",
+      "Voice Agent",
+      "Image Generation",
+      "Video Generation",
+      "Object Detection",
+      "Face Recognition",
+      "Embedding",
+      "Fine-tuning",
+      "Settings",
+    ]) {
+      await expect(nav.getByRole("link", { name: label })).toBeVisible();
+    }
+    // no deployments in the mocked backend, so a demo page says why it is dim
+    await expect(
+      nav.getByRole("link", { name: "Image Generation" })
+    ).toHaveAttribute("title", /no running model/);
+  });
+
+  test("Apps opens the marketplace page", async ({ page }) => {
+    await mockBackend(page);
+    await page.goto("/");
+    await page
+      .getByRole("navigation")
+      .getByRole("link", { name: "Apps" })
+      .click();
+    await expect(page).toHaveURL(/\/apps$/);
+    await expectPageInLayout(page);
+    await expect(page.getByText("Open WebUI").first()).toBeVisible();
+  });
 });
 
 test.describe("routing edge cases", () => {

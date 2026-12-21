@@ -865,13 +865,52 @@ export interface DiscoveredContainer {
   device_ids?: number[] | null;
 }
 
+export type DockerControlDiscoveryStatus =
+  | "ok"
+  | "unreachable"
+  | "unconfigured";
+
+export interface DiscoverContainersResult {
+  containers: DiscoveredContainer[];
+  dockerControlStatus: DockerControlDiscoveryStatus;
+}
+
+const parseDockerControlStatus = (
+  headerValue: unknown
+): DockerControlDiscoveryStatus => {
+  const normalized =
+    typeof headerValue === "string" ? headerValue.trim().toLowerCase() : "";
+  if (normalized === "unreachable" || normalized === "unconfigured") {
+    return normalized;
+  }
+  return "ok";
+};
+
+export const discoverContainersWithStatus =
+  async (): Promise<DiscoverContainersResult> => {
+    // no-cache so polling reflects connect/disconnect live
+    const response = await axios.get<DiscoveredContainer[]>(
+      "/docker-api/discover-containers/",
+      { headers: { "Cache-Control": "no-cache" } }
+    );
+    const headers = response.headers as
+      | { get?: (name: string) => unknown; [key: string]: unknown }
+      | undefined;
+    const rawHeader =
+      typeof headers?.get === "function"
+        ? headers.get("x-docker-control-status")
+        : (headers?.["x-docker-control-status"] ??
+          headers?.["X-Docker-Control-Status"]);
+
+    return {
+      containers: response.data,
+      dockerControlStatus: parseDockerControlStatus(rawHeader),
+    };
+  };
+
 export const discoverContainers = async (): Promise<DiscoveredContainer[]> => {
-  // no-cache so polling reflects connect/disconnect live
-  const response = await axios.get<DiscoveredContainer[]>(
-    "/docker-api/discover-containers/",
-    { headers: { "Cache-Control": "no-cache" } }
-  );
-  return response.data;
+  const { containers } = await discoverContainersWithStatus();
+  return containers;
 };
 
 export interface RegisterExternalModelRequest {
