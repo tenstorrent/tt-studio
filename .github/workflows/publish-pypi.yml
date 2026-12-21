@@ -4,11 +4,16 @@ name: Publish PyPI package
 # drives (see hatch_build.py) — and publishes it with PyPI trusted publishing
 # (OIDC; no API token is stored anywhere).
 #
-#   vX.Y.Z tag push       -> PyPI
-#   vX.Y.Z-rcN tag push   -> TestPyPI (pre-release rehearsal)
+#   vX.Y.Z tag push       -> PyPI (stable)
+#   vX.Y.ZbN tag push     -> PyPI as a pre-release (beta); pip and uv skip it
+#                            unless asked (`pip install --pre`)
 #   workflow_dispatch     -> build + smoke test; target=testpypi also uploads a
 #                            .devN build to TestPyPI
 #   pull_request          -> build + smoke test only (packaging changes)
+#
+# Any other v* tag fails before anything is built, and so does a tag whose
+# commit is not on main or on the release's own rc-<tag> branch
+# (dev-tools/check_release_tag.py; see dev-docs/release-branches.md).
 #
 # The version comes from the git tag (hatch-vcs), and the build job refuses to
 # publish when the wheel version doesn't match the tag. Untagged commits build
@@ -25,8 +30,9 @@ name: Publish PyPI package
 on:
   push:
     tags:
-      - "v[0-9]+.[0-9]+.[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+-rc*"
+      # Every v* tag, so a malformed one fails loudly in the tag check instead
+      # of being skipped without a trace.
+      - "v*"
   pull_request:
     branches:
       - "main"
@@ -71,7 +77,11 @@ jobs:
           python-version: "3.12"
 
       - name: Install build tools
-        run: python -m pip install --upgrade build twine hatchling "setuptools-scm>=8"
+        run: python -m pip install --upgrade build twine hatchling "setuptools-scm>=8" packaging
+
+      - name: Check the release tag and where its commit lives
+        if: startsWith(github.ref, 'refs/tags/')
+        run: python dev-tools/check_release_tag.py "$GITHUB_REF_NAME"
 
       - name: Drop the local version segment for a TestPyPI rehearsal
         if: github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
@@ -108,6 +118,8 @@ jobs:
           name: pypi-dist
           path: dist/
 
+  # Stable releases and betas. PyPI flags X.Y.ZbN as a pre-release, so
+  # `pip install tt-studio` and uv keep resolving to the newest stable.
   publish-pypi:
     name: Publish to PyPI
     needs: build

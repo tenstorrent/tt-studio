@@ -12,8 +12,9 @@ Checks:
   * the wheel's bundled app tree is exactly the git-tracked files hatch_build.py
     is meant to ship (nothing dropped by ignore rules, nothing extra);
   * on a tag build (GITHUB_REF=refs/tags/vX.Y.Z), the wheel version equals the
-    tag, and the tag is either a final release (-> PyPI) or a pre-release
-    (-> TestPyPI).
+    tag, and the tag is a stable release (vX.Y.Z) or a beta (vX.Y.ZbN). Both go
+    to PyPI; pip and uv skip betas unless asked (--pre). The workflow has
+    already checked the tag with check_release_tag.py before building.
 
 Prints `version=` and `channel=` (pypi | testpypi | none), and appends them to
 $GITHUB_OUTPUT when set so the publish jobs can read them.
@@ -21,27 +22,19 @@ $GITHUB_OUTPUT when set so the publish jobs can read them.
 
 import glob
 import os
-import re
 import subprocess
 import sys
 import zipfile
 
 sys.path.insert(0, os.getcwd())
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+# Release tags: v2.14.0, or v2.14.0b1 for a beta (built as 2.14.0b1). Images
+# are pushed under the same tag, and the launcher (install_mode.release_tag)
+# maps 2.14.0b1 back to v2.14.0b1.
+from check_release_tag import release_version as tag_version  # noqa: E402
+
 from hatch_build import BUNDLE_PATHS, WHEEL_BUNDLE_PREFIX  # noqa: E402
-
-# Release tags: v2.12.0, or v2.12.0-rc1 for a pre-release (built as 2.12.0rc1).
-# Only the hyphenated spelling: images are pushed under the tag name, and the
-# launcher (install_mode.release_tag) maps 2.12.0rc1 back to v2.12.0-rc1.
-_TAG_RE = re.compile(r"^v(\d+\.\d+\.\d+)(?:-(a|b|rc)(\d+))?$")
-
-
-def tag_version(tag):
-    """(PEP 440 version, is_prerelease) for a release tag, or None."""
-    match = _TAG_RE.match(tag)
-    if not match:
-        return None
-    base, pre, num = match.groups()
-    return (f"{base}{pre}{num}" if pre else base), bool(pre)
 
 
 def wheel_version(wheel_path):
@@ -85,14 +78,14 @@ def main(dist_dir):
         parsed = tag_version(tag)
         if parsed is None:
             fail(
-                f"tag {tag} is not a release tag (vX.Y.Z or vX.Y.Z-rcN); not publishing"
+                f"tag {tag} is not a release tag (vX.Y.Z or vX.Y.ZbN); not publishing"
             )
-        expected, prerelease = parsed
+        expected, _ = parsed
         if version != expected:
             fail(
                 f"wheel version {version} does not match tag {tag} (expected {expected})"
             )
-        channel = "testpypi" if prerelease else "pypi"
+        channel = "pypi"  # stable and beta alike; PyPI marks bN as a pre-release
     elif os.environ.get("PUBLISH_TARGET") == "testpypi":
         if "+" in version:
             fail(f"{version} has a local segment; TestPyPI would reject it")
