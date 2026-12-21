@@ -14,9 +14,26 @@ import threading
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import pytest
+
+_INFERENCE_API = str(Path(__file__).resolve().parent.parent)
+sys.path.insert(0, _INFERENCE_API)
 
 import bare_metal  # noqa: E402
+
+
+def _host_argv(engine, *host_args):
+    """A host's command line, with ``engine`` run in place of ``tt-model serve``.
+
+    The host takes no command from its caller, so a test swaps its engine in from
+    inside the host's own interpreter.
+    """
+    script = (
+        f"import sys; sys.path.insert(0, {_INFERENCE_API!r}); import bare_metal; "
+        f"bare_metal.engine_command = lambda repo_id, engine_port: {list(engine)!r}; "
+        "sys.exit(bare_metal.main(sys.argv[1:]))"
+    )
+    return [sys.executable, "-c", script, *host_args]
 
 
 def _free_port():
@@ -76,13 +93,13 @@ def test_alive_means_this_servers_host_is_running_on_linux_and_macos(tmp_path):
 
 def test_host_relays_to_the_engine_and_records_itself_until_the_engine_exits(tmp_path):
     port = _free_port()
-    host = subprocess.Popen([
-        sys.executable, bare_metal.__file__, "--id", "abc123", "--repo-id", "ns/m",
+    host = subprocess.Popen(_host_argv(
+        [sys.executable, "-c", "import time; time.sleep(3)"],
+        "--id", "abc123", "--repo-id", "ns/m",
         "--name", "tt-model-m-default", "--port", str(port),
         "--engine-port", str(_echo_engine()), "--devices", "0,1",
         "--state-dir", str(tmp_path),
-        "--", sys.executable, "-c", "import time; time.sleep(3)",
-    ])
+    ))
     try:
         assert _wait_for(lambda: bare_metal.running_servers(tmp_path))
         [server] = bare_metal.running_servers(tmp_path)
@@ -101,11 +118,11 @@ def test_host_relays_to_the_engine_and_records_itself_until_the_engine_exits(tmp
 
 def _start_host(tmp_path, command):
     """A host leading its own session, as the runner starts it."""
-    return subprocess.Popen([
-        sys.executable, bare_metal.__file__, "--id", "abc123", "--repo-id", "ns/m",
+    return subprocess.Popen(_host_argv(
+        command, "--id", "abc123", "--repo-id", "ns/m",
         "--name", "m", "--port", str(_free_port()), "--engine-port", "1",
-        "--state-dir", str(tmp_path), "--", *command,
-    ], start_new_session=True)
+        "--state-dir", str(tmp_path),
+    ), start_new_session=True)
 
 
 def _pid_alive(pid):
@@ -164,11 +181,11 @@ def test_a_kept_alive_client_connection_does_not_hold_up_a_stop(tmp_path):
     port, engine_port = _free_port(), _free_port()
     # Like `tt-model serve`: dies on SIGTERM and leaves its engine running.
     launcher = f"{sys.executable} {engine_py} {engine_port} & echo $! > {engine_pid}; wait"
-    host = subprocess.Popen([
-        sys.executable, bare_metal.__file__, "--id", "abc123", "--repo-id", "ns/m",
+    host = subprocess.Popen(_host_argv(
+        ["sh", "-c", launcher], "--id", "abc123", "--repo-id", "ns/m",
         "--name", "m", "--port", str(port), "--engine-port", str(engine_port),
-        "--state-dir", str(tmp_path), "--", "sh", "-c", launcher,
-    ], start_new_session=True)
+        "--state-dir", str(tmp_path),
+    ), start_new_session=True)
     client = None
     try:
         assert _wait_for(lambda: engine_pid.exists() and bare_metal.running_servers(tmp_path))
@@ -201,12 +218,12 @@ def test_a_taken_port_fails_before_the_engine_starts(tmp_path):
         taken.bind(("0.0.0.0", 0))
         taken.listen()
         marker = tmp_path / "started"
-        host = subprocess.run([
-            sys.executable, bare_metal.__file__, "--id", "x", "--repo-id", "ns/m",
+        host = subprocess.run(_host_argv(
+            [sys.executable, "-c", f"open({str(marker)!r}, 'w')"],
+            "--id", "ab", "--repo-id", "ns/m",
             "--name", "m", "--port", str(taken.getsockname()[1]), "--engine-port", "1",
             "--state-dir", str(tmp_path),
-            "--", sys.executable, "-c", f"open({str(marker)!r}, 'w')",
-        ], capture_output=True, timeout=30)
+        ), capture_output=True, timeout=30)
     assert host.returncode != 0
     assert not marker.exists()
     assert list(tmp_path.glob("*.json")) == []
@@ -221,12 +238,12 @@ _MARKING_ENGINE = (
 def _launcher_host(tmp_path, marker, *extra, server_id="abc123", job_id="job1"):
     """A host started as the runner starts it: in its own session, holding the
     launcher's end of a pipe, and told to start the engine only once committed."""
-    return subprocess.Popen([
-        sys.executable, bare_metal.__file__, "--id", server_id, "--repo-id", "ns/m",
+    return subprocess.Popen(_host_argv(
+        [sys.executable, "-c", _MARKING_ENGINE, str(marker)],
+        "--id", server_id, "--repo-id", "ns/m",
         "--name", "m", "--port", str(_free_port()), "--engine-port", "1",
         "--job-id", job_id, "--await-commit", *extra, "--state-dir", str(tmp_path),
-        "--", sys.executable, "-c", _MARKING_ENGINE, str(marker),
-    ], stdin=subprocess.PIPE, start_new_session=True)
+    ), stdin=subprocess.PIPE, start_new_session=True)
 
 
 def _end_host(host):
@@ -309,8 +326,8 @@ def test_a_launcher_that_never_commits_is_given_up_on(tmp_path):
 
 def test_stopping_a_job_ends_its_servers_and_leaves_the_others(tmp_path):
     kept_marker, ended_marker = tmp_path / "kept", tmp_path / "ended"
-    kept = _launcher_host(tmp_path, kept_marker, server_id="keep", job_id="job2")
-    ended = _launcher_host(tmp_path, ended_marker, server_id="end", job_id="job1")
+    kept = _launcher_host(tmp_path, kept_marker, server_id="aaa1", job_id="job2")
+    ended = _launcher_host(tmp_path, ended_marker, server_id="bbb2", job_id="job1")
     try:
         for host in (kept, ended):
             host.stdin.write(b"commit\n")
@@ -320,7 +337,7 @@ def test_stopping_a_job_ends_its_servers_and_leaves_the_others(tmp_path):
 
         assert bare_metal.stop_servers(bare_metal.servers_for_job("job1", tmp_path),
                                        state_dir=tmp_path) is True
-        assert [s["id"] for s in bare_metal.running_servers(tmp_path)] == ["keep"]
+        assert [s["id"] for s in bare_metal.running_servers(tmp_path)] == ["aaa1"]
         assert ended.wait(timeout=20) != 0
         assert kept.poll() is None
     finally:
@@ -333,3 +350,68 @@ def test_a_server_that_outlives_its_stop_is_reported(tmp_path, monkeypatch):
     monkeypatch.setattr(bare_metal, "running_servers", lambda state_dir=None: [server])
     monkeypatch.setattr(bare_metal.os, "kill", lambda pid, sig: None)
     assert bare_metal.stop_servers([server], timeout=0.2, state_dir=tmp_path) is False
+
+
+def test_a_host_runs_tt_model_serve_for_its_bundle_and_nothing_else():
+    assert bare_metal.engine_command("ns/m", "4242") == [
+        str(Path(sys.executable).with_name("tt-model")), "--verbose", "serve", "ns/m",
+        "--local-only", "--no-update-check", "--port", "4242", "--host", "127.0.0.1",
+    ]
+
+
+@pytest.mark.parametrize("repo_id, engine_port", [
+    ("-ns/m", "4242"), ("ns/m;id", "4242"), ("'ns/m'", "4242"), ("ns", "4242"),
+    ("ns/m", "0"), ("ns/m", "65536"), ("ns/m", "42 "), ("ns/m", "-1"),
+])
+def test_the_engine_command_takes_nothing_unchecked(repo_id, engine_port):
+    with pytest.raises(ValueError):
+        bare_metal.engine_command(repo_id, engine_port)
+
+
+def test_the_host_starts_tt_model_from_its_own_interpreters_folder(tmp_path):
+    """Unswapped, the host runs the tt-model beside the interpreter it was started with."""
+    bin_dir, seen = tmp_path / "bin", tmp_path / "argv"
+    bin_dir.mkdir()
+    (bin_dir / "python").symlink_to(sys.executable)
+    engine = bin_dir / "tt-model"
+    engine.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {seen}\n")
+    engine.chmod(0o755)
+    host = subprocess.run([
+        str(bin_dir / "python"), bare_metal.__file__, "--id", "abc123", "--repo-id", "ns/m",
+        "--name", "m", "--port", str(_free_port()), "--engine-port", "4242",
+        "--state-dir", str(tmp_path / "state"),
+    ], capture_output=True, timeout=30)
+    assert host.returncode == 0, host.stderr
+    assert seen.read_text().split("\n")[:-1] == [
+        "--verbose", "serve", "ns/m", "--local-only", "--no-update-check",
+        "--port", "4242", "--host", "127.0.0.1",
+    ]
+
+
+_VALID = ["--id", "abc123", "--repo-id", "ns/m", "--name", "m", "--port", "20000",
+          "--engine-port", "4242", "--devices", "0,1", "--job-id", "job1"]
+
+
+def _with(flag, value):
+    """The valid arguments, but ``flag`` given ``value`` (as one ``--flag=value``)."""
+    argv = list(_VALID)
+    at = argv.index(flag)
+    argv[at:at + 2] = [f"{flag}={value}"]
+    return argv
+
+
+@pytest.mark.parametrize("argv", [
+    _with("--repo-id", "-ns/m"), _with("--repo-id", "ns/m --help"), _with("--repo-id", "ns"),
+    _with("--id", "abc123/../x"), _with("--id", "not-hex"),
+    _with("--name", "-m"), _with("--name", "m;id"), _with("--job-id", "-j"),
+    _with("--port", "0"), _with("--port", "65536"), _with("--port", "http"),
+    _with("--engine-port", "-1"), _with("--devices", "0,x"), _with("--devices", "-1"),
+    _with("--devices", "0,"),
+    [*_VALID, "--", "sh", "-c", "echo ran"],  # no command is taken any more
+], ids=lambda argv: next((a for a in argv if "=" in a), "a trailing command"))
+def test_a_host_refuses_what_it_was_not_meant_to_be_told(argv, tmp_path, capsys):
+    with pytest.raises(SystemExit) as refused:
+        bare_metal.main([*argv, "--state-dir", str(tmp_path)])
+    assert refused.value.code == 2
+    assert "error" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
