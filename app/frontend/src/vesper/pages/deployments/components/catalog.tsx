@@ -4,22 +4,28 @@
 import { useMemo, useState } from "react";
 import { Admonition } from "@tenstorrent/vesper/admonition";
 import { Button } from "@tenstorrent/vesper/button";
-import { AI, Link } from "@tenstorrent/vesper/icons";
+import { AI, Link, Search } from "@tenstorrent/vesper/icons";
+import { Chip } from "@tenstorrent/vesper/chip";
 import { Skeleton } from "@tenstorrent/vesper/skeleton";
+import { TextInput } from "@tenstorrent/vesper/text-input";
 import { Toggle } from "@tenstorrent/vesper/toggle";
 import { Typography } from "@tenstorrent/vesper/typography";
 import { EmptyPill } from "@/src/vesper/components/empty-pill";
 import { ModelLogo } from "@/src/vesper/components/model-logo";
 import { useChipStatus } from "@/src/vesper/hooks/use-chip-status";
+import { useFavoriteModels } from "@/src/vesper/hooks/use-favorite-models";
+import { useWeightsOnDisk } from "@/src/vesper/hooks/use-weights-on-disk";
 import { useModelCatalog } from "@/src/vesper/hooks/use-model-catalog";
 import type { CatalogModel, DeploymentItem } from "@/src/vesper/types";
 import { getModelTask } from "@/src/vesper/utils/models";
 import {
   applyCatalogFilters,
   DEFAULT_FILTERS,
+  favoritesFirst,
   getCatalogAction,
   getCompatibleModels,
   getModelTags,
+  matchesCatalogSearch,
   type CatalogFilters,
 } from "../utils";
 import { getVoiceAgentAvailability } from "../solutions";
@@ -55,6 +61,12 @@ export function Catalog({
   const { chipStatus } = useChipStatus();
   const [filters, setFilters] = useState<CatalogFilters>(DEFAULT_FILTERS);
   const [hfLookupOpen, setHfLookupOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [onDiskOnly, setOnDiskOnly] = useState(false);
+  const { isFavorite, toggleFavorite } = useFavoriteModels();
+  const weightsOnDisk = useWeightsOnDisk();
+  const weights = weightsOnDisk.data;
 
   const compatible = useMemo(
     () => getCompatibleModels(catalog.data ?? []),
@@ -65,8 +77,31 @@ export function Catalog({
     [compatible]
   );
   const filtered = useMemo(
-    () => applyCatalogFilters(compatible, filters),
-    [compatible, filters]
+    () =>
+      favoritesFirst(
+        applyCatalogFilters(compatible, filters).filter(
+          (model) =>
+            (!favoritesOnly || isFavorite(model.id)) &&
+            (!onDiskOnly || weights?.[model.id]?.state === "complete") &&
+            matchesCatalogSearch(model, query)
+        ),
+        isFavorite
+      ),
+    [compatible, filters, favoritesOnly, onDiskOnly, weights, query, isFavorite]
+  );
+  const onDiskCount = useMemo(
+    () =>
+      compatible.filter((model) => weights?.[model.id]?.state === "complete")
+        .length,
+    [compatible, weights]
+  );
+  const favoriteCount = useMemo(
+    () => compatible.filter((model) => isFavorite(model.id)).length,
+    [compatible, isFavorite]
+  );
+  const catalogIds = useMemo(
+    () => (catalog.data ?? []).map((model) => model.id),
+    [catalog.data]
   );
 
   // a model with a deploy in flight links to its progress instead
@@ -145,9 +180,54 @@ export function Catalog({
         </Admonition>
       )}
 
+      {tab === "models" && (
+        <div className="flex flex-wrap items-center gap-vesper-3">
+          <div className="w-full max-w-sm">
+            <TextInput
+              size="sm"
+              type="search"
+              value={query}
+              maxLength={100}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search models"
+              aria-label="Search models"
+              iconLeft={<Search />}
+            />
+          </div>
+          <Chip
+            type="button"
+            size="sm"
+            selected={favoritesOnly}
+            variant={favoritesOnly ? "contrast" : "default"}
+            onChange={() => setFavoritesOnly((on) => !on)}
+          >
+            {`Favorites${favoriteCount > 0 ? ` (${favoriteCount})` : ""}`}
+          </Chip>
+          {(onDiskCount > 0 || onDiskOnly) && (
+            <Chip
+              type="button"
+              size="sm"
+              selected={onDiskOnly}
+              variant={onDiskOnly ? "contrast" : "default"}
+              onChange={() => setOnDiskOnly((on) => !on)}
+            >
+              {`On disk (${onDiskCount})`}
+            </Chip>
+          )}
+        </div>
+      )}
+
       {showModels && catalog.isSuccess && filtered.length === 0 && (
         <div className="flex-1 flex items-center justify-center py-vesper-16">
-          <EmptyPill>No models match these filters</EmptyPill>
+          <EmptyPill>
+            {favoritesOnly && favoriteCount === 0
+              ? "No favorites yet. Star a model to keep it here."
+              : onDiskOnly && onDiskCount === 0
+                ? "No downloaded models yet."
+                : query.trim()
+                  ? `No models match “${query.trim()}”`
+                  : "No models match these filters"}
+          </EmptyPill>
         </div>
       )}
 
@@ -172,10 +252,14 @@ export function Catalog({
                     />
                   }
                   name={model.name}
-                  tags={getModelTags(model)}
+                  tags={getModelTags(model, weights?.[model.id])}
                   status={action.inFlight ? "Deploying" : undefined}
                   disabled={action.disabled}
                   disabledReason={action.disabledReason}
+                  favorite={{
+                    on: isFavorite(model.id),
+                    onToggle: () => toggleFavorite(model.id, catalogIds),
+                  }}
                   onSelect={() =>
                     action.inFlight
                       ? onSelectDeployment(action.inFlight)

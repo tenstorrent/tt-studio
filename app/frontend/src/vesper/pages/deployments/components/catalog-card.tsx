@@ -6,6 +6,7 @@ import { Tag, type TagVariant } from "@tenstorrent/vesper/tag";
 import { Tooltip } from "@tenstorrent/vesper/tooltip";
 import { Typography } from "@tenstorrent/vesper/typography";
 import { cn } from "@/src/lib/utils";
+import { FavoriteStar } from "@/src/vesper/components/favorite-star";
 
 /** A tag below a catalog card's name, optionally explained on hover. */
 export interface CatalogCardTag {
@@ -28,6 +29,7 @@ export function CatalogCard({
   disabled,
   disabledReason,
   status,
+  favorite,
   onSelect,
 }: {
   task?: string;
@@ -41,6 +43,8 @@ export function CatalogCard({
   disabledReason?: string | null;
   /** Shown in place of the device count, e.g. while the model is deploying */
   status?: string;
+  /** Shows a star that adds the card to (or removes it from) favorites */
+  favorite?: { on: boolean; onToggle(): void };
   onSelect(): void;
 }) {
   const card = (
@@ -57,7 +61,13 @@ export function CatalogCard({
           : "hover:bg-vesper-tint-neutral-200 hover:border-vesper-border-secondary cursor-pointer"
       )}
     >
-      <div className="w-full flex items-center justify-between gap-vesper-4">
+      <div
+        className={cn(
+          "w-full flex items-center justify-between gap-vesper-4",
+          // room for the favorite star, which sits outside this button
+          favorite && "pr-vesper-6"
+        )}
+      >
         {!!task && <Tag size="sm">{task}</Tag>}
         <Tag size="sm" variant="accent-subtle">
           {status ?? `${devices} ${devices === 1 ? "device" : "devices"}`}
@@ -105,12 +115,27 @@ export function CatalogCard({
     </button>
   );
 
-  if (disabled && disabledReason) {
-    return (
+  const selectable =
+    disabled && disabledReason ? (
       <Tooltip content={disabledReason} side="bottom">
         {card}
       </Tooltip>
+    ) : (
+      card
     );
-  }
-  return card;
+  if (!favorite) return selectable;
+  // The star is its own button, so it can't sit inside the card's button; it's
+  // laid over the card's top-right corner instead. It stays usable when the
+  // card is disabled: a model that doesn't fit right now can still be starred.
+  return (
+    <div className="relative h-full">
+      {selectable}
+      <FavoriteStar
+        name={name}
+        on={favorite.on}
+        onToggle={favorite.onToggle}
+        className="absolute top-vesper-3 right-vesper-3"
+      />
+    </div>
+  );
 }

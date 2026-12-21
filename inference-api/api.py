@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-from fastapi import FastAPI, HTTPException, Response, status
+from fastapi import FastAPI, HTTPException, Query, Response, status
 from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel
 from typing import Callable, Optional, Dict, Any, Iterable, Tuple
@@ -27,6 +27,7 @@ import shlex
 import urllib.request
 import urllib.error
 from community import cancel_serve, create_community_router
+from weights_status import weights_status as _weights_status
 
 # Force a sane umask so files run.py writes for read-only container bind mounts
 # (e.g. the runtime model spec JSON) stay world-readable. See tenstorrent/tt-studio#1342.
@@ -3605,6 +3606,16 @@ async def list_merged_checkpoints(host_volume: str, hf_model_id: Optional[str] =
             detail=f"Failed to scan merged checkpoints under {host_volume}: {e}",
         )
     return {"merged_checkpoints": checkpoints}
+
+
+@app.get("/weights-status")
+async def get_weights_status(repo: list[str] = Query(default=[])):
+    """Which of these Hugging Face repos' weights are already in the host HF cache
+    (complete, partial or missing, with bytes on disk), so the catalog can mark
+    models that deploy without a download. Read-only; invalid repo ids are left out."""
+    hf_home = _default_hf_home()
+    weights = await asyncio.to_thread(_weights_status, hf_home, repo)
+    return {"weights": weights}
 
 
 @app.get("/models")

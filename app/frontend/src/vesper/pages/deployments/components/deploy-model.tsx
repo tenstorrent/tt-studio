@@ -33,6 +33,7 @@ import { DeviceChip } from "@/src/vesper/components/device-tag";
 import { ModelLogo } from "@/src/vesper/components/model-logo";
 import { useChipStatus } from "@/src/vesper/hooks/use-chip-status";
 import type { CatalogModel } from "@/src/vesper/types";
+import { useWeightsOnDisk } from "@/src/vesper/hooks/use-weights-on-disk";
 import { getModelTask } from "@/src/vesper/utils/models";
 import { describeDeployError, useDeployModel } from "../hooks/use-deploy-model";
 import {
@@ -68,6 +69,7 @@ export function DeployModel({ model }: { model: CatalogModel }) {
   const isResetting = useIsResetting();
   const { controlPlaneDegraded } = useModels();
   const deploy = useDeployModel();
+  const weightsOnDisk = useWeightsOnDisk();
 
   const totalSlots = chipStatus?.total_slots ?? 4;
   const placement = useMemo(
@@ -238,7 +240,7 @@ export function DeployModel({ model }: { model: CatalogModel }) {
           <Tag size="sm" variant="accent-subtle">
             {getModelTask(model)}
           </Tag>
-          {getModelTags(model).map((tag) => (
+          {getModelTags(model, weightsOnDisk.data?.[model.id]).map((tag) => (
             <Tooltip key={tag.label} content={tag.tooltip} maxWidth={280}>
               <Tag size="sm" variant={tag.variant}>
                 {tag.label}
