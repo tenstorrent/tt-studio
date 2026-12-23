@@ -69,18 +69,48 @@ class LLMDiscoveryService:
             print(f"Error discovering LLMs: {e}")
             return []
     
+    @staticmethod
+    def _get_allowed_model_types() -> frozenset:
+        try:
+            from .config import AgentConfig
+        except ImportError:
+            from config import AgentConfig
+        return frozenset(
+            t.strip().lower()
+            for t in AgentConfig.get_allowed_model_types()
+            if isinstance(t, str) and t.strip()
+        )
+
+    @staticmethod
+    def _extract_model_type(model_info: Dict) -> str:
+        """Return normalized lowercase model_type, or '' when missing (fail closed)."""
+        model_impl = model_info.get('model_impl')
+        if not isinstance(model_impl, dict):
+            model_impl = {}
+        raw_type = model_impl.get('model_type')
+        if not (isinstance(raw_type, str) and raw_type.strip()):
+            raw_type = model_info.get('model_type')
+        return raw_type.strip().lower() if isinstance(raw_type, str) else ''
+
     def _filter_healthy_llms(self, deployed_models: Dict) -> List[LLMInfo]:
-        """Filter only healthy LLM containers with support for different model types"""
+        """Filter healthy, chat-capable LLM containers."""
         healthy_llms = []
+        allowed_types = self._get_allowed_model_types()
         
         for deploy_id, model_info in deployed_models.items():
             try:
-                # Support multiple model types, not just chat
-                model_type = model_info.get('model_impl', {}).get('model_type', 'chat')
-                model_name = model_info.get('model_impl', {}).get('model_name', 'Unknown')
-                hf_model_id = model_info.get('model_impl', {}).get('hf_model_id', None)
+                model_impl = model_info.get('model_impl')
+                if not isinstance(model_impl, dict):
+                    model_impl = {}
+                model_type = self._extract_model_type(model_info)
+                model_name = model_impl.get('model_name', 'Unknown')
+                hf_model_id = model_impl.get('hf_model_id', None)
                 
-                print(f"[DISCOVERY] Processing model: {model_name} (type: {model_type}) hf_model_id: {hf_model_id}")
+                print(f"[DISCOVERY] Processing model: {model_name} (type: {model_type or 'unknown'}) hf_model_id: {hf_model_id}")
+
+                if model_type not in allowed_types:
+                    print(f"[DISCOVERY] Skipped non-chat model: {model_name} (type: {model_type or 'unknown'})")
+                    continue
                 
                 # Check health status
                 health_url = f"http://{model_info['health_url']}"
@@ -134,13 +164,22 @@ class LLMDiscoveryService:
             return HealthStatus.UNHEALTHY
     
     def select_best_llm(self, local_llms: List[LLMInfo]) -> Optional[LLMInfo]:
-        """Select the best LLM based on dynamic priority criteria"""
+        """Select the best eligible chat-capable LLM based on dynamic priority criteria"""
         if not local_llms:
             print("[SELECTION] No LLMs available for selection")
             return None
+
+        allowed_types = self._get_allowed_model_types()
+        eligible_llms = [
+            llm for llm in local_llms
+            if isinstance(llm.model_type, str) and llm.model_type.strip().lower() in allowed_types
+        ]
+        if not eligible_llms:
+            print("[SELECTION] No eligible chat-capable LLMs available for selection")
+            return None
             
-        print(f"[SELECTION] Selecting from {len(local_llms)} available LLMs:")
-        for llm in local_llms:
+        print(f"[SELECTION] Selecting from {len(eligible_llms)} eligible LLMs:")
+        for llm in eligible_llms:
             print(f"  - {llm.model_name} ({llm.model_type}) - {llm.status.value}")
         
         # Get priority models and model type priority from configuration
@@ -154,9 +193,9 @@ class LLMDiscoveryService:
         print(f"[SELECTION] Priority models: {priority_models}")
         print(f"[SELECTION] Model type priority: {model_type_priority}")
         
-        # First, try to find a healthy priority model (any type)
+        # First, try to find a healthy priority model (eligible types only)
         for model_name in priority_models:
-            for llm in local_llms:
+            for llm in eligible_llms:
                 if (model_name.lower() in llm.model_name.lower() and 
                     llm.status == HealthStatus.HEALTHY):
                     print(f"[SELECTION] Selected healthy priority model: {llm.model_name}")
@@ -164,47 +203,46 @@ class LLMDiscoveryService:
         
         # If no priority model is healthy, try degraded priority models
         for model_name in priority_models:
-            for llm in local_llms:
+            for llm in eligible_llms:
                 if (model_name.lower() in llm.model_name.lower() and 
                     llm.status == HealthStatus.DEGRADED):
                     print(f"[SELECTION] Selected degraded priority model: {llm.model_name}")
                     return llm
         
-        # If no priority models, use model type priority
+        # If no priority models, use model type priority (eligible types only)
         for model_type in model_type_priority:
+            normalized_type = model_type.strip().lower() if isinstance(model_type, str) else ''
+            if normalized_type not in allowed_types:
+                continue
             # Try healthy models of this type
-            for llm in local_llms:
-                if (llm.model_type == model_type and 
+            for llm in eligible_llms:
+                if (llm.model_type.strip().lower() == normalized_type and 
                     llm.status == HealthStatus.HEALTHY):
-                    print(f"[SELECTION] Selected healthy {model_type} model: {llm.model_name}")
+                    print(f"[SELECTION] Selected healthy {normalized_type} model: {llm.model_name}")
                     return llm
             
             # Try degraded models of this type
-            for llm in local_llms:
-                if (llm.model_type == model_type and 
+            for llm in eligible_llms:
+                if (llm.model_type.strip().lower() == normalized_type and 
                     llm.status == HealthStatus.DEGRADED):
-                    print(f"[SELECTION] Selected degraded {model_type} model: {llm.model_name}")
+                    print(f"[SELECTION] Selected degraded {normalized_type} model: {llm.model_name}")
                     return llm
         
-        # If no models match type priority, return the first healthy one (any type)
-        for llm in local_llms:
+        # If no eligible models match type priority, return the first healthy eligible one
+        for llm in eligible_llms:
             if llm.status == HealthStatus.HEALTHY:
                 print(f"[SELECTION] Selected first healthy model: {llm.model_name}")
                 return llm
         
-        # If no healthy models, return the first degraded one (any type)
-        for llm in local_llms:
+        # If no healthy eligible models, return the first degraded eligible one
+        for llm in eligible_llms:
             if llm.status == HealthStatus.DEGRADED:
                 print(f"[SELECTION] Selected first degraded model: {llm.model_name}")
                 return llm
         
-        # Last resort: return the first available
-        if local_llms:
-            print(f"[SELECTION] Last resort selection: {local_llms[0].model_name}")
-            return local_llms[0]
-        
-        print("[SELECTION] No suitable LLM found")
-        return None
+        # Last resort: return the first eligible model
+        print(f"[SELECTION] Last resort selection: {eligible_llms[0].model_name}")
+        return eligible_llms[0]
     
     def clear_cache(self):
         """Clear the discovery cache"""
