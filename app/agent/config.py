@@ -36,13 +36,14 @@ class AgentConfig:
     ]
     
     # Model types that can serve chat/completion requests for the search agent.
-    # Matches shared_config.coding_agent_config (chat, vlm) and
-    # shared_config.external_model_config (mock); excludes training, embedding,
+    # Includes mock for external/test chat endpoints (shared_config.external_model_config);
+    # excludes vlm because the catalog does not distinguish general VLMs from OCR
+    # VLMs (PaddleOCR-VL-1.6, olmOCR-2-7B-1025), along with training, embedding,
     # media, vision classifiers, and unknown containers.
-    ALLOWED_MODEL_TYPES: frozenset = frozenset({'chat', 'completion', 'vlm', 'mock'})
+    ALLOWED_MODEL_TYPES: frozenset = frozenset({'chat', 'completion', 'mock'})
 
     # Model Type Preferences (for selection when multiple eligible models are available)
-    MODEL_TYPE_PRIORITY: list = ['chat', 'completion', 'vlm']
+    MODEL_TYPE_PRIORITY: list = ['chat', 'completion']
     
     # Dynamic Configuration
     DYNAMIC_CONFIG_ENABLED: bool = os.getenv("AGENT_DYNAMIC_CONFIG", "true").lower() == "true"

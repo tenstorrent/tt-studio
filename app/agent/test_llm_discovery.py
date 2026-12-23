@@ -112,6 +112,8 @@ def test_select_best_llm_rejects_unfiltered_training_model():
     [
         "training",
         "TRAINING",
+        "vlm",
+        "VLM",
         "embedding",
         "image_generation",
         "video_generation",
@@ -182,7 +184,7 @@ def test_top_level_chat_model_type_fallback_normalizes_case():
     mock_get.assert_called_once()
 
 
-@pytest.mark.parametrize("allowed_type", ["chat", "CHAT", "vlm", "mock", "completion"])
+@pytest.mark.parametrize("allowed_type", ["chat", "CHAT", "mock", "completion"])
 def test_eligible_types_are_accepted(allowed_type):
     service = LLMDiscoveryService()
     deployed = {"ok-1": _deployed_entry(model_type=allowed_type, model_name="TestModel")}
@@ -228,7 +230,7 @@ def test_selection_ordering_among_eligible_models(monkeypatch):
     service = LLMDiscoveryService()
 
     mock_llm = _llm_info(deploy_id="m1", model_type="mock", model_name="Mock")
-    vlm_llm = _llm_info(deploy_id="v1", model_type="vlm", model_name="Qwen2.5-VL-7B")
+    completion_llm = _llm_info(deploy_id="comp-1", model_type="completion", model_name="Base-LLM")
     degraded_chat = _llm_info(
         deploy_id="c-deg",
         model_type="chat",
@@ -248,14 +250,15 @@ def test_selection_ordering_among_eligible_models(monkeypatch):
         status=HealthStatus.HEALTHY,
     )
 
-    assert service.select_best_llm([mock_llm, vlm_llm, degraded_chat, healthy_chat]).deploy_id == "c-ok"
-    assert service.select_best_llm([mock_llm, vlm_llm, degraded_chat]).deploy_id == "c-deg"
+    assert service.select_best_llm([mock_llm, completion_llm, degraded_chat, healthy_chat]).deploy_id == "c-ok"
+    assert service.select_best_llm([mock_llm, completion_llm, degraded_chat]).deploy_id == "c-deg"
     assert service.select_best_llm([healthy_chat, priority_chat]).deploy_id == "c-prio"
 
-    # Env override with a disallowed type must not admit embedding.
-    monkeypatch.setenv("AGENT_MODEL_TYPE_PRIORITY", "embedding, vlm, chat")
+    # Env override with disallowed types must not admit embedding or vlm.
+    monkeypatch.setenv("AGENT_MODEL_TYPE_PRIORITY", "embedding, vlm, completion, chat")
     embedding_llm = _llm_info(deploy_id="e1", model_type="embedding", model_name="bge-m3")
-    assert service.select_best_llm([embedding_llm, healthy_chat, vlm_llm]).deploy_id == "v1"
+    vlm_llm = _llm_info(deploy_id="v1", model_type="vlm", model_name="PaddleOCR-VL-1.6")
+    assert service.select_best_llm([embedding_llm, vlm_llm, healthy_chat, completion_llm]).deploy_id == "comp-1"
 
 
 def test_health_monitor_does_not_fail_over_to_training():
