@@ -35,9 +35,14 @@ class AgentConfig:
         'meta-llama/Llama-3.1-70B-Instruct',
     ]
     
-    # Model Type Preferences (for selection when multiple models are available)
-    # Order: chat models first, then completion models, then others
-    MODEL_TYPE_PRIORITY: list = ['chat', 'completion', 'embedding', 'other']
+    # Model types that can serve chat/completion requests for the search agent.
+    # Matches shared_config.coding_agent_config (chat, vlm) and
+    # shared_config.external_model_config (mock); excludes training, embedding,
+    # media, vision classifiers, and unknown containers.
+    ALLOWED_MODEL_TYPES: frozenset = frozenset({'chat', 'completion', 'vlm', 'mock'})
+
+    # Model Type Preferences (for selection when multiple eligible models are available)
+    MODEL_TYPE_PRIORITY: list = ['chat', 'completion', 'vlm']
     
     # Dynamic Configuration
     DYNAMIC_CONFIG_ENABLED: bool = os.getenv("AGENT_DYNAMIC_CONFIG", "true").lower() == "true"
@@ -83,8 +88,17 @@ class AgentConfig:
         """Get model type priority order"""
         env_priority = os.getenv("AGENT_MODEL_TYPE_PRIORITY")
         if env_priority:
-            return [model_type.strip() for model_type in env_priority.split(",")]
-        return cls.MODEL_TYPE_PRIORITY
+            return [
+                model_type.strip().lower()
+                for model_type in env_priority.split(",")
+                if model_type.strip()
+            ]
+        return list(cls.MODEL_TYPE_PRIORITY)
+
+    @classmethod
+    def get_allowed_model_types(cls) -> frozenset:
+        """Get model types eligible to back the search agent."""
+        return cls.ALLOWED_MODEL_TYPES
     
     @classmethod
     def refresh_config(cls):
