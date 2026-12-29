@@ -216,14 +216,14 @@ class LLMDiscoveryService:
                 continue
             # Try healthy models of this type
             for llm in eligible_llms:
-                if (llm.model_type.strip().lower() == normalized_type and 
+                if (llm.model_type.strip().lower() == normalized_type and
                     llm.status == HealthStatus.HEALTHY):
                     print(f"[SELECTION] Selected healthy {normalized_type} model: {llm.model_name}")
                     return llm
             
             # Try degraded models of this type
             for llm in eligible_llms:
-                if (llm.model_type.strip().lower() == normalized_type and 
+                if (llm.model_type.strip().lower() == normalized_type and
                     llm.status == HealthStatus.DEGRADED):
                     print(f"[SELECTION] Selected degraded {normalized_type} model: {llm.model_name}")
                     return llm

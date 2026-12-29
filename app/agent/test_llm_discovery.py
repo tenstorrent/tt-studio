@@ -10,9 +10,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-# Import agent modules directly (matching app/agent/Dockerfile) so tests do not
-# trigger app/agent/__init__.py's optional langchain/tavily/fastapi imports.
-# Run with: pytest --import-mode=importlib app/agent/test_llm_discovery.py
+# Import agent modules directly to match app/agent/Dockerfile.
+# pytest >= 8.1 still imports app/agent/__init__.py during collection.
+# From the repository root, install the agent dependencies before running tests:
+# python -m pip install -r app/agent/requirements.txt pytest==8.2.2
+# pytest --import-mode=importlib app/agent/test_llm_discovery.py -q
 AGENT_DIR = str(Path(__file__).resolve().parent)
 if AGENT_DIR not in sys.path:
     sys.path.insert(0, AGENT_DIR)
