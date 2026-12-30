@@ -413,12 +413,21 @@ if argv[0] == "stop":
     print(json.dumps({{"event": "result", "status": "success"}}), flush=True)
     sys.exit(0)
 job_id = argv[argv.index("--job-id") + 1]
-engine = "import pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text('ran'); time.sleep(300)"
+engine = [
+    sys.executable, "-c",
+    "import pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text('ran'); time.sleep(300)",
+    {marker!r},
+]
+# The host, with this engine swapped in for tt-model serve.
+host_script = (
+    "import sys; sys.path.insert(0, %r); import bare_metal; "
+    "bare_metal.engine_command = lambda repo_id, engine_port: %r; "
+    "sys.exit(bare_metal.main(sys.argv[1:]))" % ({api_dir!r}, engine)
+)
 host = subprocess.Popen([
-    sys.executable, bare_metal.__file__, "--id", "s" + job_id, "--repo-id", "ns/m",
+    sys.executable, "-c", host_script, "--id", "5e" + job_id, "--repo-id", "ns/m",
     "--name", "m", "--port", {port!r}, "--engine-port", "1", "--job-id", job_id,
     "--await-commit", "--state-dir", str(state_dir),
-    "--", sys.executable, "-c", engine, {marker!r},
 ], stdin=subprocess.PIPE, stdout=sys.stderr, stderr=subprocess.STDOUT, start_new_session=True)
 while not bare_metal.servers_for_job(job_id, state_dir):
     time.sleep(0.05)
@@ -427,7 +436,7 @@ if {hang!r}:
     time.sleep(60)
 host.stdin.write(bare_metal.COMMIT)
 host.stdin.close()
-ev = {{"container_name": "m", "container_id": "s" + job_id, "port": 1}}
+ev = {{"container_name": "m", "container_id": "5e" + job_id, "port": 1}}
 print(json.dumps({{"event": "started", "bare_metal": True, **ev}}), flush=True)
 print(json.dumps({{"event": "result", "status": "success", **ev}}), flush=True)
 """

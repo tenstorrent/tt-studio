@@ -527,10 +527,12 @@ class TestThinBundles:
         assert ran == [("pull", "ns/m")]
         assert fake_tt_kernel["weights"] == "ns/m"
         argv = launched["argv"]
+        assert argv[:2] == [sys.executable, runner.bare_metal.__file__]
+        assert argv[argv.index("--repo-id") + 1] == "ns/m"
         assert argv[argv.index("--port") + 1] == "20001"
-        assert argv[argv.index("--") + 2:argv.index("--") + 5] == ["--verbose", "serve", "ns/m"]
-        assert "--local-only" in argv
-        assert argv[argv.index("--host") + 1] == "127.0.0.1"
+        assert argv[argv.index("--devices") + 1] == "0,1,2,3"
+        # The host builds tt-model's command itself; it is given none.
+        assert "--" not in argv and runner._TT_MODEL not in argv
         assert launched["env"]["TT_VISIBLE_DEVICES"] == "0,1,2,3"
         # Started under its launcher's control, so a cancelled deploy cannot leave an engine.
         assert argv[argv.index("--job-id") + 1] == "job1"
@@ -568,6 +570,17 @@ class TestThinBundles:
                                      device_id="0,1,2,3", no_weights=False, wait_ready=False,
                                      job_id="job1")
         return args, order, pipe
+
+    @pytest.mark.parametrize("repo_id", ["-ns/m", "ns/m;id", "ns/m --help"])
+    def test_an_unchecked_repo_id_reaches_no_command(self, fake_tt_kernel, monkeypatch,
+                                                      events, repo_id):
+        args, order, _ = self._serve(monkeypatch, fake_tt_kernel, lists_itself=True)
+        ran = []
+        monkeypatch.setattr(runner, "_tt_model", lambda *argv: ran.append(argv) or "")
+        args.repo_id = repo_id
+        with pytest.raises(ValueError, match="invalid repo id"):
+            runner._serve_thin(args, self._manifest(), installed=False)
+        assert (ran, order) == ([], [])
 
     def test_the_engine_is_committed_only_once_the_host_is_listed(self, fake_tt_kernel,
                                                                   monkeypatch, events):
