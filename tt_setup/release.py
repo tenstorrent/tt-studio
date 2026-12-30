@@ -724,8 +724,7 @@ def merge_rc_branch():
         f"[bold]✅ TT Studio {version} is shipped[/bold]",
         [
             f"Release: [info]{release_url}[/info]",
-            f"Images:  [info]{_ACTIONS_URL}[/info] [muted](watch the Publish images run; "
-            "the release event queues a second, identical run — that's expected)[/muted]",
+            f"Images:  [info]{_ACTIONS_URL}[/info] [muted](watch the Publish images run)[/muted]",
             "",
             "[bold]Next →[/bold]  polish the release notes "
             "[muted](draft-release-notes skill, then[/muted] [info]gh release edit[/info][muted]).[/muted]",
