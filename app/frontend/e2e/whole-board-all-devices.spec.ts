@@ -52,6 +52,7 @@ const DEFAULT_FLUX_ROW: MockContainerRow = {
   display_model_type: "IMAGE",
   current_board: "P300x2",
   chips_required: 1,
+  deploys_whole_board: true,
   hf_model_id: "black-forest-labs/FLUX.1-schnell",
 };
 
@@ -129,7 +130,9 @@ async function setupWholeBoardMocks(
     route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify(buildChipStatus(occupiedSlots, boardType, totalSlots)),
+      body: JSON.stringify(
+        buildChipStatus(occupiedSlots, boardType, totalSlots)
+      ),
     })
   );
 
@@ -148,175 +151,88 @@ async function setupWholeBoardMocks(
   );
 }
 
-test.describe("Whole-board All Devices deployment flow", () => {
-  test("omits device_id when deploying FLUX.1-schnell with All Devices on P300x2", async ({
+// Drives the Vesper deploy wizard (Deployments > catalog card > Deploy model).
+async function openWizard(page: Page, modelName: string) {
+  await page.goto("/models-deployed");
+  await page.getByText(modelName, { exact: true }).first().click();
+  await expect(
+    page.getByRole("button", { name: "Deploy model" })
+  ).toBeVisible();
+}
+
+function captureDeploy(page: Page, jobId: string) {
+  const seen: { payload: Record<string, unknown> | null } = { payload: null };
+  void page.route("**/docker-api/deploy/", async (route) => {
+    seen.payload = route.request().postDataJSON() as Record<string, unknown>;
+    await route.fulfill({
+      status: 201,
+      contentType: "application/json",
+      body: JSON.stringify({
+        status: "success",
+        job_id: jobId,
+        allocated_device_id: 0,
+      }),
+    });
+  });
+  return seen;
+}
+
+test.describe("Whole-board deploy flow", () => {
+  test("deploys FLUX.1-schnell on the whole P300x2 board without pinning a chip", async ({
     page,
   }) => {
     const errors = collectPageErrors(page);
     await setupWholeBoardMocks(page, []);
+    const deploy = captureDeploy(page, "e2e-flux-1");
 
-    let deployPayload: Record<string, unknown> | null = null;
-    await page.route("**/docker-api/deploy/", async (route) => {
-      deployPayload = route.request().postDataJSON() as Record<string, unknown>;
-      await route.fulfill({
-        status: 201,
-        contentType: "application/json",
-        body: JSON.stringify({
-          status: "success",
-          job_id: "e2e-flux-1",
-          allocated_device_id: 0,
-        }),
-      });
-    });
+    await openWizard(page, "FLUX.1-schnell");
+    await expect(page.getByText("Devices required: 4")).toBeVisible();
+    await page.getByRole("button", { name: "Deploy model" }).click();
 
-    await page.goto("/?view=single");
-
-    const dropdown = page.locator('[data-tour="model-select-dropdown"]');
-    await expect(dropdown).toBeVisible({ timeout: 15000 });
-    await dropdown.click();
-
-    await page.getByRole("option", { name: /FLUX\.1-schnell/ }).click();
-    await page.getByRole("button", { name: "Next" }).click();
-
-    const hwToggle = page.locator('[data-tour="hardware-config-toggle"]');
-    await expect(hwToggle).toBeVisible({ timeout: 10000 });
-    await hwToggle.click();
-
-    const allDevicesCard = page.locator('[data-tour="hardware-mode-multi"]');
-    await expect(allDevicesCard).toBeVisible({ timeout: 10000 });
-    await allDevicesCard.click();
-
-    const deployBtn = page.locator('[data-tour="deploy-button"]');
-    await expect(deployBtn).toBeEnabled({ timeout: 10000 });
-    await expect(deployBtn).toContainText("Deploy Model");
-    await deployBtn.click();
-
-    await expect
-      .poll(() => deployPayload, { timeout: 10000 })
-      .not.toBeNull();
-    expect(deployPayload).toMatchObject({
-      model_id: "id_tt-metal-FLUX.1-schnell-v0.18.0",
-    });
-    expect(deployPayload).not.toHaveProperty("device_id");
+    await expect.poll(() => deploy.payload, { timeout: 10000 }).not.toBeNull();
+    expect(deploy.payload).toMatchObject({ model_id: DEFAULT_FLUX_ROW.id });
+    expect(deploy.payload).not.toHaveProperty("device_id");
     expect(errors).toEqual([]);
   });
 
-  test("marks whole-board FLUX.1-schnell unavailable when slot 2 is occupied", async ({
+  test("won't deploy whole-board FLUX.1-schnell while slot 2 is occupied", async ({
     page,
   }) => {
     const errors = collectPageErrors(page);
     await setupWholeBoardMocks(page, [2]);
+    const deploy = captureDeploy(page, "e2e-flux-blocked");
 
-    let deployCalled = false;
-    await page.route("**/docker-api/deploy/", async (route) => {
-      deployCalled = true;
-      await route.fulfill({
-        status: 201,
-        contentType: "application/json",
-        body: JSON.stringify({
-          status: "success",
-          job_id: "e2e-flux-blocked",
-          allocated_device_id: 0,
-        }),
-      });
-    });
-
-    await page.goto("/?view=single");
-
-    const dropdown = page.locator('[data-tour="model-select-dropdown"]');
-    await expect(dropdown).toBeVisible({ timeout: 15000 });
-    await dropdown.click();
-
-    const fluxOption = page.getByRole("option", { name: /FLUX\.1-schnell/ });
-    await expect(fluxOption).toBeVisible({ timeout: 10000 });
-    await expect(fluxOption).toHaveAttribute("aria-disabled", "true");
-    await expect(fluxOption).toContainText(
-      /Needs all 4 devices — in use by Llama-3\.1-8B-Instruct/
-    );
-    expect(deployCalled).toBe(false);
-    expect(errors).toEqual([]);
-  });
-
-  test("enables All Devices and omits device_id for FLUX.1-schnell on T3K", async ({
-    page,
-  }) => {
-    const errors = collectPageErrors(page);
-    await setupWholeBoardMocks(page, [], {
-      boardType: "T3K",
-      totalSlots: 4,
-    });
-
-    let deployPayload: Record<string, unknown> | null = null;
-    await page.route("**/docker-api/deploy/", async (route) => {
-      deployPayload = route.request().postDataJSON() as Record<string, unknown>;
-      await route.fulfill({
-        status: 201,
-        contentType: "application/json",
-        body: JSON.stringify({
-          status: "success",
-          job_id: "e2e-flux-t3k",
-          allocated_device_id: 0,
-        }),
-      });
-    });
-
-    await page.goto("/?view=single");
-    await page.locator('[data-tour="model-select-dropdown"]').click();
-    await page.getByRole("option", { name: /FLUX\.1-schnell/ }).click();
-    await page.getByRole("button", { name: "Next" }).click();
-    await page.locator('[data-tour="hardware-config-toggle"]').click();
-
-    await expect(page.locator('[data-tour="hardware-mode-single"]')).toBeDisabled();
-    const allDevicesCard = page.locator('[data-tour="hardware-mode-multi"]');
-    await expect(allDevicesCard).toBeEnabled();
-    await allDevicesCard.click();
-
-    await page.locator('[data-tour="deploy-button"]').click();
-    await expect.poll(() => deployPayload, { timeout: 10000 }).not.toBeNull();
-    expect(deployPayload).not.toHaveProperty("device_id");
-    expect(errors).toEqual([]);
-  });
-
-  test("shows all 8 slots and omits device_id on P150X8", async ({ page }) => {
-    const errors = collectPageErrors(page);
-    await setupWholeBoardMocks(page, [], {
-      boardType: "P150X8",
-      totalSlots: 8,
-    });
-
-    let deployPayload: Record<string, unknown> | null = null;
-    await page.route("**/docker-api/deploy/", async (route) => {
-      deployPayload = route.request().postDataJSON() as Record<string, unknown>;
-      await route.fulfill({
-        status: 201,
-        contentType: "application/json",
-        body: JSON.stringify({
-          status: "success",
-          job_id: "e2e-flux-p150x8",
-          allocated_device_id: 0,
-        }),
-      });
-    });
-
-    await page.goto("/?view=single");
-    await page.locator('[data-tour="model-select-dropdown"]').click();
-    await page.getByRole("option", { name: /FLUX\.1-schnell/ }).click();
-    await page.getByRole("button", { name: "Next" }).click();
-    await page.locator('[data-tour="hardware-config-toggle"]').click();
-
-    const allDevicesCard = page.locator('[data-tour="hardware-mode-multi"]');
-    await expect(allDevicesCard).toContainText("8 × devices");
+    await page.goto("/models-deployed");
+    // The catalog card is disabled: the whole board isn't free.
     await expect(
-      page.locator('[data-tour="deploy-summary-info"]')
-    ).toContainText("0, 1, 2, 3, 4, 5, 6, 7");
-
-    await page.locator('[data-tour="deploy-button"]').click();
-    await expect.poll(() => deployPayload, { timeout: 10000 }).not.toBeNull();
-    expect(deployPayload).not.toHaveProperty("device_id");
+      page.getByRole("button", { name: /FLUX\.1-schnell/ })
+    ).toBeDisabled();
+    expect(deploy.payload).toBeNull();
     expect(errors).toEqual([]);
   });
 
-  test("treats Qwen2.5-7B-Instruct on N150X4 as whole-board All Devices", async ({
+  for (const boardType of ["T3K", "P150X8"]) {
+    test(`books all 8 slots and omits device_id for FLUX.1-schnell on ${boardType}`, async ({
+      page,
+    }) => {
+      const errors = collectPageErrors(page);
+      await setupWholeBoardMocks(page, [], { boardType, totalSlots: 8 });
+      const deploy = captureDeploy(page, `e2e-flux-${boardType}`);
+
+      await openWizard(page, "FLUX.1-schnell");
+      await expect(page.getByText("Devices required: 8")).toBeVisible();
+      await expect(page.getByRole("button", { name: "D.08" })).toBeVisible();
+      await page.getByRole("button", { name: "Deploy model" }).click();
+
+      await expect
+        .poll(() => deploy.payload, { timeout: 10000 })
+        .not.toBeNull();
+      expect(deploy.payload).not.toHaveProperty("device_id");
+      expect(errors).toEqual([]);
+    });
+  }
+
+  test("treats Qwen2.5-7B-Instruct on N150X4 as a whole-board deploy", async ({
     page,
   }) => {
     const errors = collectPageErrors(page);
@@ -335,33 +251,14 @@ test.describe("Whole-board All Devices deployment flow", () => {
         hf_model_id: "Qwen/Qwen2.5-7B-Instruct",
       },
     });
+    const deploy = captureDeploy(page, "e2e-qwen25-n150x4");
 
-    let deployPayload: Record<string, unknown> | null = null;
-    await page.route("**/docker-api/deploy/", async (route) => {
-      deployPayload = route.request().postDataJSON() as Record<string, unknown>;
-      await route.fulfill({
-        status: 201,
-        contentType: "application/json",
-        body: JSON.stringify({
-          status: "success",
-          job_id: "e2e-qwen25-n150x4",
-          allocated_device_id: 0,
-        }),
-      });
-    });
+    await openWizard(page, "Qwen2.5-7B-Instruct");
+    await expect(page.getByText("Devices required: 4")).toBeVisible();
+    await page.getByRole("button", { name: "Deploy model" }).click();
 
-    await page.goto("/?view=single");
-    await page.locator('[data-tour="model-select-dropdown"]').click();
-    await page.getByRole("option", { name: /Qwen2\.5-7B-Instruct/ }).click();
-    await page.getByRole("button", { name: "Next" }).click();
-    await page.locator('[data-tour="hardware-config-toggle"]').click();
-
-    await expect(page.locator('[data-tour="hardware-mode-single"]')).toBeDisabled();
-    await expect(page.locator('[data-tour="hardware-mode-multi"]')).toBeEnabled();
-
-    await page.locator('[data-tour="deploy-button"]').click();
-    await expect.poll(() => deployPayload, { timeout: 10000 }).not.toBeNull();
-    expect(deployPayload).not.toHaveProperty("device_id");
+    await expect.poll(() => deploy.payload, { timeout: 10000 }).not.toBeNull();
+    expect(deploy.payload).not.toHaveProperty("device_id");
     expect(errors).toEqual([]);
   });
 });
