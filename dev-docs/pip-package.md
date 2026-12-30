@@ -66,10 +66,12 @@ The version is single-sourced from the git tag by hatch-vcs — there is no
 version string to bump:
 
 - Building at tag `v2.12.0` → `2.12.0`.
-- `v2.12.0-rc1` → `2.12.0rc1` (a pre-release; pip ignores it unless asked).
-  Use that hyphenated spelling for rc tags: the images are pushed under the tag
-  name, and a pip install maps `2.12.0rc1` back to the `v2.12.0-rc1` image tag.
-  The publish workflow only accepts `vX.Y.Z` and `vX.Y.Z-rcN`.
+- Beta tag `v2.14.0b1` → `2.14.0b1` (a pre-release; pip and uv ignore it
+  unless asked). Write beta tags exactly like that, with no hyphen: the images
+  are pushed under the tag name, and a pip install maps `2.14.0b1` back to the
+  `v2.14.0b1` image tag. The publish workflows only accept `vX.Y.Z` and
+  `vX.Y.ZbN` (`dev-tools/check_release_tag.py`); see
+  [beta-releases.md](beta-releases.md).
 - Any other commit → `X.Y.Z.devN+g<sha>`. PyPI rejects local versions (`+…`),
   so an untagged build can't be published by accident. The base is the nearest
   tag in the branch's history: release tags live on `main`, so a build from
@@ -84,7 +86,8 @@ version string to bump:
 | Trigger | Result |
 |---|---|
 | `vX.Y.Z` tag push (the release CLI pushes it in `--merge-rc-branch`) | build, check, smoke test → **PyPI** |
-| `vX.Y.Z-rcN` tag push | same → **TestPyPI** |
+| `vX.Y.ZbN` tag push (a beta, tagged by hand) | same → **PyPI**, as a pre-release |
+| Any other `v*` tag, or a tag not on `main` / its own `rc-<tag>` branch | fails before building |
 | Manual dispatch, `target: testpypi` | `.devN` build → **TestPyPI** (rehearsal) |
 | Manual dispatch, `target: none` / PRs touching packaging | build, check, smoke test only |
 
@@ -106,7 +109,7 @@ publishing** (OIDC) — no API token is stored anywhere.
 
    A pending publisher reserves the name and creates the project on the first
    upload — no manual upload is needed.
-2. **TestPyPI** (for rehearsals and rc tags): do the same on test.pypi.org
+2. **TestPyPI** (for rehearsals): do the same on test.pypi.org
    (separate account) with environment `testpypi`.
 3. **GitHub environments.** In the repo's *Settings → Environments*, create
    `pypi` and `testpypi`. For `pypi`, add *Required reviewers* (release
@@ -123,8 +126,8 @@ publishing** (OIDC) — no API token is stored anywhere.
 
    Once the workflow is on `main`, use *Actions → Publish PyPI package → Run
    workflow* with `target: testpypi` instead (that also exercises trusted
-   publishing). Don't push an rc tag just to rehearse: every `v*` tag also
-   triggers Publish images, which moves the `latest` image tag. Then, on a
+   publishing). Don't push a tag just to rehearse: every release tag also
+   publishes to PyPI and pushes images. Then, on a
    clean machine:
 
    ```bash

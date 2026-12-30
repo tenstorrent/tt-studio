@@ -71,14 +71,13 @@ def package_version():
 
 def release_tag(version):
     """The git tag a published release was built from: 'vX.Y.Z', or
-    'vX.Y.Z-rcN' for a pre-release (PEP 440 spells it X.Y.ZrcN). Images are
-    pushed under that exact tag. Dev and local builds (X.Y.Z.devN+g<sha>)
-    never correspond to a release tag, so they get ''."""
-    match = re.fullmatch(r"(\d+\.\d+\.\d+)((?:a|b|rc)\d+)?", version or "")
-    if not match:
+    'vX.Y.ZbN' for a beta. Images are pushed under that exact tag
+    (dev-tools/check_release_tag.py accepts only these two forms). Dev and
+    local builds (X.Y.Z.devN+g<sha>) never correspond to a release tag, so
+    they get ''."""
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:b\d+)?", version or ""):
         return ""
-    base, pre = match.groups()
-    return f"v{base}-{pre}" if pre else f"v{base}"
+    return f"v{version}"
 
 
 def image_tag(version):
