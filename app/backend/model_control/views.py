@@ -50,6 +50,7 @@ class IgnoreClientContentNegotiation(DefaultContentNegotiation):
 
 from .serializers import InferenceSerializer, ModelWeightsSerializer
 from .log_classifier import classify_startup_phase
+from .image_dialects import split_route
 from .image_generation import ImageGenerationError, generate_image
 from . import app_keys
 
@@ -821,7 +822,12 @@ def _video_base_url(deploy_id):
     """Resolve the tt-media-server base URL for a deployed video model."""
     deploy = get_deploy_cache()[deploy_id]
     internal_url = "http://" + deploy["internal_url"]
-    return internal_url.replace("/v1/videos/generations", "").rstrip("/")
+    # I2V routes carry a subpath (/v1/videos/generations/i2v), so strip from
+    # the route prefix onward rather than using replace() which leaves /i2v.
+    if "/v1/videos/generations" in internal_url:
+        return internal_url.rsplit("/v1/videos/generations", 1)[0].rstrip("/")
+    base_url, _ = split_route(internal_url)
+    return base_url.rstrip("/")
 
 
 def _normalize_video_phase(raw_status):
