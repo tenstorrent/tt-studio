@@ -6,6 +6,7 @@
 import os
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit, urlunsplit
 import asyncio
 import base64
 import math
@@ -820,8 +821,10 @@ class VideoGenerationInferenceView(APIView):
 def _video_base_url(deploy_id):
     """Resolve the tt-media-server base URL for a deployed video model."""
     deploy = get_deploy_cache()[deploy_id]
-    internal_url = "http://" + deploy["internal_url"]
-    return internal_url.replace("/v1/videos/generations", "").rstrip("/")
+    parts = urlsplit("http://" + deploy["internal_url"])
+    # Keep any proxy prefix and strip the submit route, including suffixes like /i2v.
+    base_path = parts.path.rsplit("/v1/videos/generations", 1)[0].rstrip("/")
+    return urlunsplit((parts.scheme, parts.netloc, base_path, "", ""))
 
 
 def _normalize_video_phase(raw_status):
