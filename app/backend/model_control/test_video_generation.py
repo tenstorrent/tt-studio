@@ -131,7 +131,13 @@ def mock_video_deploy(monkeypatch):
             "http://proxy.local:8000/team-a",
         ),
         ("wan2:20000", "http://wan2:20000"),
-        ("custom:20000/generate", "http://custom:20000"),
+        ("custom:20000/generate", "http://custom:20000/generate"),
+        ("proxy.local:8000/team-a/", "http://proxy.local:8000/team-a"),
+        (
+            "wan2:20000/v1/videos/generations/i2v?next=/v1/videos/generations",
+            "http://wan2:20000",
+        ),
+        ("custom:20000/generate#section", "http://custom:20000/generate"),
     ],
 )
 def test_video_base_url_strips_route_suffix(
