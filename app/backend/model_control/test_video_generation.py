@@ -23,7 +23,7 @@ def _bootstrap_django():
     ``DJANGO_SETTINGS_MODULE=api.settings`` inside the backend container."""
     if os.environ.get("DJANGO_SETTINGS_MODULE"):
         django.setup()
-        return os.environ["DJANGO_SETTINGS_MODULE"]
+        return
 
     if not django_settings.configured:
         django_settings.configure(
@@ -44,10 +44,9 @@ def _bootstrap_django():
             ROOT_URLCONF="model_control.test_video_generation",
         )
         django.setup()
-    return "minimal"
 
 
-DJANGO_MODE = _bootstrap_django()
+_bootstrap_django()
 
 from django.urls import path  # noqa: E402
 from rest_framework.test import APIClient  # noqa: E402
@@ -92,11 +91,8 @@ def _mock_response(
 
 @pytest.fixture(autouse=True)
 def _video_urlconf():
-    """Keep minimal runs isolated even if another test configured ROOT_URLCONF."""
-    if DJANGO_MODE == "minimal":
-        with override_settings(ROOT_URLCONF="model_control.test_video_generation"):
-            yield
-    else:
+    """Isolate video routes from other test modules regardless of collection order."""
+    with override_settings(ROOT_URLCONF=__name__):
         yield
 
 
