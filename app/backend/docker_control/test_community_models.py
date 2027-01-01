@@ -795,6 +795,62 @@ class StopInFlightTests(unittest.TestCase):
         stop.assert_called_once()
 
 
+class AlreadyRunningBundleTests(IsolatedStoreTestCase):
+    """tt-model-manager runs one copy per bundle and profile, so a second deploy of a
+    running one is refused before it takes a chip."""
+
+    def _deploy(self, profile="batch1-latency"):
+        from types import SimpleNamespace
+
+        from docker_control import community_deploy
+
+        impl = build_community_model_impl(BUNDLE, profile)
+        with patch.object(community_deploy, "is_verified_bundle", return_value=True), \
+             patch.object(community_deploy, "get_community_impl", return_value=impl), \
+             patch.object(community_deploy.launchers, "get") as get_launcher, \
+             patch.object(community_deploy, "hugging_face_access_refusal", return_value=None), \
+             patch.object(
+                 community_deploy, "_allocate_slots",
+                 side_effect=community_deploy.AllocationError("board is full"),
+             ) as allocate:
+            response = community_deploy.deploy_community_model(
+                SimpleNamespace(data={"model_id": impl.model_id})
+            )
+        get_launcher.return_value.start.assert_not_called()
+        return response, allocate
+
+    def _record(self, status):
+        from docker_control.models import ModelDeployment
+
+        ModelDeployment.objects.create(
+            container_id="a" * 64,
+            container_name="tt-model-qwen3.8-flash-next-p300x2-batch1-latency",
+            model_name=BUNDLE["repo_id"],
+            device="blackhole",
+            status=status,
+            community_model_id=community_model_id(BUNDLE["repo_id"], "batch1-latency"),
+        )
+
+    def test_a_second_copy_is_refused_before_a_chip_is_reserved(self):
+        self._record("running")
+        response, allocate = self._deploy()
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.data["error_type"], "already_running")
+        self.assertIn(BUNDLE["repo_id"], response.data["message"])
+        allocate.assert_not_called()
+
+    def test_another_profile_of_the_bundle_is_not_refused(self):
+        self._record("running")
+        _, allocate = self._deploy(profile="long-context")
+        allocate.assert_called_once()
+
+    def test_a_copy_that_has_ended_can_be_deployed_again(self):
+        for ended in ("stopped", "dead", "exited"):
+            self._record(ended)
+        _, allocate = self._deploy()
+        allocate.assert_called_once()
+
+
 class ServicePortTests(unittest.TestCase):
     """A community deploy publishes on the same 20000+ block as a catalog deploy,
     not on a port derived from its chip slot."""

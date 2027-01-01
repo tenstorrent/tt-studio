@@ -105,6 +105,36 @@ def deploy_in_flight_refusal(model_name: str) -> Refusal:
     )
 
 
+def bundle_running_refusal(impl) -> Refusal:
+    """Refuse a second copy of a community bundle profile that is already running.
+
+    tt-model-manager names a bundle's container after the bundle and its profile, so it
+    can only run one copy of each. The runner does notice, but by then the deploy has
+    been accepted and holds a chip.
+    """
+    from docker_control.models import ModelDeployment
+
+    running = ModelDeployment.objects.filter(
+        community_model_id=impl.model_id, status="running"
+    ).exists()
+    if not running:
+        return None
+
+    logger.info(f"Rejecting deploy of {impl.model_id}: it is already running")
+    return (
+        {
+            "status": "error",
+            "error_type": "already_running",
+            "message": (
+                f"{impl.repo_id} ({impl.profile}) is already running, and only one copy "
+                f"of it can run at a time. Stop it from the Deployed Models page before "
+                f"deploying it again."
+            ),
+        },
+        status.HTTP_409_CONFLICT,
+    )
+
+
 def claim_service_port(model_name: str) -> Tuple[Optional[int], Refusal]:
     """The host port a new deployment publishes on, whichever backend runs it.
     First free port from 20000. Returns ``(port, None)``, or ``(None, refusal)`` 
