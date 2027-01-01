@@ -751,6 +751,7 @@ def run_container(impl, weights_id, device_id=0, host_port=None, use_image_overr
                         status="starting",
                         stopped_by_user=False,
                         port=service_port,
+                        host_weights_dir=payload.get("host_weights_dir"),
                     )
                     logger.info(f"Created starting deployment record for {impl.model_name} (job_id={job_id})")
                 except Exception as e:

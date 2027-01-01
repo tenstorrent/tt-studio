@@ -9,7 +9,7 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 
-def _load_views(monkeypatch):
+def _load_views(monkeypatch, tmp_path):
     class _DummyResponse:
         def __init__(self, data=None, status=200, **_kwargs):
             self.data = data
@@ -83,6 +83,14 @@ def _load_views(monkeypatch):
     user_config.get_tts_api_key = lambda: None
     monkeypatch.setitem(sys.modules, "shared_config.user_config", user_config)
 
+    # The real deployment store, on a file of its own. Re-imported so it picks up the
+    # stubs above; monkeypatch puts back whatever other test modules had loaded.
+    for name in ("docker_control.deployment_store", "docker_control.models"):
+        monkeypatch.setitem(sys.modules, name, None)
+        del sys.modules[name]
+    store = importlib.import_module("docker_control.deployment_store")
+    monkeypatch.setattr(store, "_STORE_PATH", tmp_path / "deployments.json")
+
     sys.modules.pop("training_control.views", None)
     package = sys.modules.get("training_control")
     if package is not None and hasattr(package, "views"):
@@ -91,8 +99,8 @@ def _load_views(monkeypatch):
 
 
 @pytest.fixture
-def views_module(monkeypatch):
-    views = _load_views(monkeypatch)
+def views_module(monkeypatch, tmp_path):
+    views = _load_views(monkeypatch, tmp_path)
     yield views
     sys.modules.pop("training_control.views", None)
     package = sys.modules.get("training_control")
@@ -352,6 +360,19 @@ def serving_setup(monkeypatch, views_module):
     return views
 
 
+def _record_deployment(status, host_weights_dir):
+    """Save a deployment record the way DeployView does before a container exists."""
+    from docker_control.models import ModelDeployment
+
+    ModelDeployment.objects.create(
+        container_id="imgpull_1",
+        container_name="Llama-3.1-8B-Instruct",
+        model_name="Llama-3.1-8B-Instruct",
+        status=status,
+        host_weights_dir=host_weights_dir,
+    )
+
+
 class TestProxyDelete:
     def test_passes_through_no_content(self, monkeypatch, views_module):
         monkeypatch.setattr(
@@ -388,8 +409,37 @@ class TestDeploymentsServingJob:
         monkeypatch.setattr(views_module.requests, "get", lambda *_a, **_k: pytest.fail("scanned"))
         assert views_module._deployments_serving_job("t1") == []
 
+    def test_counts_a_deployment_that_is_still_starting(self, monkeypatch, serving_setup):
+        monkeypatch.setattr(serving_setup, "get_deploy_cache", lambda: {})
+        _record_deployment("starting", "/vol/merged_models/a-m2/")
+        assert serving_setup._deployments_serving_job("m2") == ["Llama-3.1-8B-Instruct"]
+        assert serving_setup._deployments_serving_job("t1") == ["Llama-3.1-8B-Instruct"]
+        assert serving_setup._deployments_serving_job("m1") == []
+
+    @pytest.mark.parametrize("status", ["stopped", "dead", "exited"])
+    def test_ignores_a_deployment_that_has_ended(self, monkeypatch, serving_setup, status):
+        monkeypatch.setattr(serving_setup, "get_deploy_cache", lambda: {})
+        _record_deployment(status, "/vol/merged_models/a-m2")
+        assert serving_setup._deployments_serving_job("m2") == []
+
+    def test_lists_a_running_deployment_once(self, serving_setup):
+        _record_deployment("running", "/vol/merged_models/a-m2")
+        assert serving_setup._deployments_serving_job("m2") == ["llama-ft"]
+
 
 class TestTrainingJobDelete:
+    def test_blocks_delete_while_merged_model_is_starting(self, monkeypatch, serving_setup):
+        views = serving_setup
+        monkeypatch.setattr(views, "get_deploy_cache", lambda: {})
+        monkeypatch.setattr(
+            views, "_find_training_container", lambda _id: ({"internal_url": "c:7000"}, None)
+        )
+        monkeypatch.setattr(views.requests, "delete", lambda *_a, **_k: pytest.fail("deleted"))
+        _record_deployment("starting", "/vol/merged_models/a-m2")
+        resp = views.TrainingJobDetailView().delete(SimpleNamespace(GET={}), "m2")
+        assert resp.status_code == 409
+        assert "Llama-3.1-8B-Instruct" in resp.data["error"]
+
     def test_blocks_delete_while_merged_model_is_deployed(self, monkeypatch, serving_setup):
         views = serving_setup
         monkeypatch.setattr(

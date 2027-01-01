@@ -307,13 +307,20 @@ def _tombstone_job_locked(job_id, max_entries):
 
 
 def _deployments_serving_job(job_id):
-    """Names of running deployments that serve weights merged by *job_id*,
+    """Names of running or starting deployments that use weights merged by *job_id*,
     which is either a training job (covering all its merges) or a merge job."""
+    from docker_control.models import ModelDeployment
+
     served = {
         os.path.normpath(entry["host_weights_dir"]): entry.get("name")
         for entry in get_deploy_cache().values()
         if entry.get("host_weights_dir")
     }
+    # The deploy cache only has deployments with a live container. One that is still
+    # pulling its image or downloading weights is known only by its store record.
+    for dep in ModelDeployment.objects.filter(status__in=["starting", "running"]):
+        if dep.host_weights_dir:
+            served.setdefault(os.path.normpath(dep.host_weights_dir), dep.model_name)
     if not served:
         return []
 

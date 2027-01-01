@@ -371,6 +371,41 @@ class WholeBoardDeployViewTests(_IsolatedStoreMixin, TestCase):
         self.assertIsNotNone(dep)
         self.assertEqual(dep.device_ids, [0, 1, 2, 3])
 
+    def test_run_container_records_the_weights_folder(self):
+        """The delete guard in training_control finds a deploy by this folder."""
+        fake_response = MagicMock()
+        fake_response.status_code = 202
+        fake_response.json.return_value = {"job_id": "direct_flux_2"}
+
+        with patch("docker_control.docker_utils.detect_board_type", return_value="P300x2"), \
+             patch("docker_control.chip_allocator.ChipSlotAllocator._detect_board_type", return_value="P300x2"), \
+             patch("docker_control.docker_utils.get_next_service_port", return_value=20000), \
+             patch("docker_control.docker_utils.requests.post", return_value=fake_response), \
+             patch("docker_control.deployment_sync.start_deployment_sync"):
+            run_container(
+                model_implmentations[self.flux_id], "", device_id=0,
+                host_weights_dir="/vol/merged_models/a-m2",
+            )
+
+        dep = ModelDeployment.objects.filter(container_id="direct_flux_2").first()
+        self.assertEqual(dep.host_weights_dir, "/vol/merged_models/a-m2")
+
+    def test_image_pull_placeholder_records_the_weights_folder(self):
+        client = self._fake_docker_client()
+        client.image_exists.return_value = False
+        with patch.object(self, "_fake_docker_client", return_value=client), \
+             patch("docker_control.views.start_prepull_and_deploy"):
+            response, _ = self._post_flux(
+                {
+                    "model_id": self.flux_id, "weights_id": "", "device_id": 0,
+                    "host_weights_dir": "/vol/merged_models/a-m2",
+                }
+            )
+        self.assertEqual(response.status_code, 201, response.data)
+        dep = ModelDeployment.objects.filter(container_id=response.data["job_id"]).first()
+        self.assertEqual(dep.status, "starting")
+        self.assertEqual(dep.host_weights_dir, "/vol/merged_models/a-m2")
+
     def test_flux_on_t3k_with_device_id_zero_books_all_slots(self):
         response, post_mock = self._post_flux(
             {"model_id": self.flux_id, "weights_id": "", "device_id": 0},

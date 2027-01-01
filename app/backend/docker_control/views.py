@@ -1414,6 +1414,7 @@ class DeployView(APIView):
                             device_ids=occupied_device_ids,
                             status="starting",
                             port=service_port,
+                            host_weights_dir=host_weights_dir,
                         )
                     except Exception as e:
                         logger.warning(f"Could not create placeholder ModelDeployment for {pull_id}: {e}")
