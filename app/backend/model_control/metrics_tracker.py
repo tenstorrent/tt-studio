@@ -36,6 +36,8 @@ class InferenceMetricsTracker:
         self.thinking_start_time: Optional[float] = None
         self.thinking_end_time: Optional[float] = None
         self.num_thinking_tokens: int = 0
+        # From the server's usage. One chunk can carry several tokens.
+        self.completion_tokens: int = 0
 
     def record_thinking_token(self) -> None:
         """Record arrival of a reasoning/thinking chunk."""
@@ -134,13 +136,14 @@ class InferenceMetricsTracker:
             if (self.thinking_start_time is not None and self.thinking_end_time is not None)
             else None
         )
+        tokens_decoded = self.completion_tokens or self.num_tokens
         return {
             "ttft": self.get_ttft(),
             "tpot": self.get_tpot(),
             "itl": self.itl,              # list of inter-token latencies in seconds
-            "tokens_decoded": self.num_tokens,
+            "tokens_decoded": tokens_decoded,
             "tokens_prefilled": self.prompt_tokens,
-            "context_length": self.prompt_tokens + self.num_tokens,
+            "context_length": self.prompt_tokens + tokens_decoded,
             "total_time": time.perf_counter() - self.start_time,
             "reasoning_tokens": self.num_thinking_tokens,
             "thinking_duration": thinking_duration,  # seconds, None if no thinking
