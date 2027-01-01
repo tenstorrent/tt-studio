@@ -29,6 +29,7 @@ from docker_control.chip_allocator import (
     MultiChipConflictError,
 )
 from docker_control.deploy_guards import (
+    bundle_running_refusal,
     claim_service_port,
     deploy_in_flight_refusal,
     hugging_face_access_refusal,
@@ -116,7 +117,7 @@ def deploy_community_model(request) -> Response:
     if refusal:
         return Response(refusal[0], status=refusal[1])
 
-    refusal = deploy_in_flight_refusal(impl.model_name)
+    refusal = deploy_in_flight_refusal(impl.model_name) or bundle_running_refusal(impl)
     if refusal:
         return Response(refusal[0], status=refusal[1])
 
