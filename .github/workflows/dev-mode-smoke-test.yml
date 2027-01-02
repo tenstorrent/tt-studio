@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: © 2027 Tenstorrent AI ULC
+
+name: Dev-mode CI
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [dev, staging, main]
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-mode-smoke-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke-test:
+    name: Smoke Test
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Prepare dev-mode environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/storage/chroma" logs/model_run_logs \
+            .artifacts/refs .artifacts/tt-inference-server/workflow_logs
+
+          # Keep per-run credentials outside the checkout and Docker build contexts.
+          umask 077
+          cat > "$RUNNER_TEMP/smoke.env" <<ENV
+          TT_STUDIO_ROOT=$GITHUB_WORKSPACE
+          HOST_PERSISTENT_STORAGE_VOLUME=$RUNNER_TEMP/storage
+          INTERNAL_PERSISTENT_STORAGE_VOLUME=/tt_studio_persistent_volume
+          BACKEND_API_HOSTNAME=tt-studio-backend-api
+          TT_STUDIO_UID=$(id -u)
+          TT_STUDIO_GID=$(id -g)
+          VITE_ENABLE_DEPLOYED=false
+          JWT_SECRET=$(openssl rand -hex 32)
+          DOCKER_CONTROL_JWT_SECRET=$(openssl rand -hex 32)
+          LITELLM_MASTER_KEY=sk-$(openssl rand -hex 32)
+          LITELLM_UPSTREAM_KEY=sk-$(openssl rand -hex 32)
+          ENV
+
+          # The base Compose file expects this network to exist before startup.
+          docker network create tt_studio_network
