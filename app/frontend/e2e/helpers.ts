@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+// SPDX-FileCopyrightText: © 2027 Tenstorrent AI ULC
 
-import type { Page } from "@playwright/test";
+import type { BrowserContext, Page } from "@playwright/test";
 
 const json = (body: unknown) => ({
   status: 200,
@@ -16,7 +16,7 @@ const settingField = { set: false, masked: null, value: null, source: null };
 // (this also keeps the suite green once the backend-health gate lands, which
 // replaces the whole app with a disconnect overlay after two failed /up/ polls)
 // and the REST endpoints get an empty-but-valid JSON body.
-export async function mockBackend(page: Page): Promise<void> {
+export async function mockBackend(page: Page | BrowserContext): Promise<void> {
   await page.route("**/up/", (route) =>
     route.fulfill({ status: 200, contentType: "text/html", body: "" })
   );
