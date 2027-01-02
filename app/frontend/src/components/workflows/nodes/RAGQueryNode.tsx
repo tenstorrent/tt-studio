@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+// SPDX-FileCopyrightText: © 2027 Tenstorrent AI ULC
 
 import { memo, useEffect } from "react";
-import { Database } from "lucide-react";
+import { AlertTriangle, Database } from "lucide-react";
 import type { NodeProps } from "@xyflow/react";
-import axios from "axios";
+import { useRAGCollections } from "../useRAGCollections";
 import BaseNode from "./BaseNode";
 import { useWorkflowStore } from "../../../store/workflowStore";
 
@@ -12,36 +12,23 @@ function RAGQueryNodeComponent({ id, data }: NodeProps) {
   const updateNodeData = useWorkflowStore((s) => s.updateNodeData);
 
   const label = (data.label as string) || "RAG Query";
-  const collection = (data.collection_name as string) || "not set";
+  const collection = data.collection_name as string | undefined;
 
-  // Auto-select the first collection if not set.
-  // By checking data._autoSelectAttempted, we ensure that if a new template is loaded
-  // (which resets the data object), this effect will run again even if the React component instance is reused by React Flow.
+  const { collections, status } = useRAGCollections(!collection);
+
+  // The node owns auto-selection even when the config panel is open.
   useEffect(() => {
-    if (data.collection_name || data._autoSelectAttempted) return;
+    if (status !== "ready" || collection || data._autoSelectAttempted) {
+      return;
+    }
 
-    axios
-      .get("/collections-api/")
-      .then((res) => {
-        const list: unknown[] = Array.isArray(res.data)
-          ? res.data
-          : ((res.data as Record<string, unknown>).results as unknown[]) ?? [];
-
-        if (list.length > 0) {
-          const first = (list as { name: string }[])[0].name;
-          updateNodeData(id, {
-            collection_name: first,
-            _autoSelectedCollection: first,
-            _autoSelectAttempted: true,
-          });
-        } else {
-          updateNodeData(id, { _autoSelectAttempted: true });
-        }
-      })
-      .catch(() => {
-        updateNodeData(id, { _autoSelectAttempted: true });
-      });
-  }, [data.collection_name, data._autoSelectAttempted, id, updateNodeData]);
+    const first = collections[0].name;
+    updateNodeData(id, {
+      collection_name: first,
+      _autoSelectedCollection: first,
+      _autoSelectAttempted: true,
+    });
+  }, [status, collections, collection, data._autoSelectAttempted, id, updateNodeData]);
 
   return (
     <BaseNode
@@ -50,9 +37,24 @@ function RAGQueryNodeComponent({ id, data }: NodeProps) {
       icon={<Database className="w-4 h-4" />}
       accent="#60a5fa"
     >
-      <p className="text-[11px] text-zinc-500 truncate">
-        <span className="text-zinc-600">Collection:</span> {collection}
-      </p>
+      {collection ? (
+        <p className="text-[11px] text-zinc-500 truncate" title={collection}>
+          <span className="text-zinc-600">Collection:</span> {collection}
+        </p>
+      ) : status === "empty" ? (
+        <div className="mb-1 text-xs text-yellow-200">
+          <p className="flex items-center gap-1">
+            <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+            No collections available
+          </p>
+        </div>
+      ) : status === "error" ? (
+        <p className="text-xs text-red-300">Unable to load collections</p>
+      ) : (
+        <p className="text-xs text-zinc-400">
+          {status === "loading" ? "Loading collections…" : "Select a collection in node settings"}
+        </p>
+      )}
       <p className="text-[11px] text-zinc-500">
         <span className="text-zinc-600">Top-k:</span> {(data.n_results as number) ?? 5}
       </p>
