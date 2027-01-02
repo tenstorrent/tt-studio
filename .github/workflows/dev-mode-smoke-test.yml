@@ -21,6 +21,9 @@ jobs:
     name: Smoke Test
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      COMPOSE_FILE: app/docker-compose.yml:app/docker-compose.dev-mode.yml
+      COMPOSE_PROFILES: docker-control
     steps:
       - uses: actions/checkout@v5
         with:
@@ -48,6 +51,34 @@ jobs:
           LITELLM_MASTER_KEY=sk-$(openssl rand -hex 32)
           LITELLM_UPSTREAM_KEY=sk-$(openssl rand -hex 32)
           ENV
+          echo "COMPOSE_ENV_FILES=$RUNNER_TEMP/smoke.env" >> "$GITHUB_ENV"
 
           # The base Compose file expects this network to exist before startup.
           docker network create tt_studio_network
+
+      - name: Build and start the dev-mode stack
+        run: docker compose up --detach --build
+
+      - name: Verify backend and Chroma health
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          http_status() {
+            curl --silent --max-time 5 --output /dev/null --write-out '%{http_code}' "$1"
+          }
+
+          deadline=$((SECONDS + 300))
+          while true; do
+            backend=$(http_status http://127.0.0.1:8000/up/) || backend=unreachable
+            chroma=$(http_status http://127.0.0.1:8111/api/v1/heartbeat) || chroma=unreachable
+            echo "Backend HTTP $backend, Chroma HTTP $chroma"
+            if [[ "$backend" == 200 && "$chroma" == 200 ]]; then
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "::error::Timed out waiting for both health endpoints to return HTTP 200"
+              exit 1
+            fi
+            sleep 5
+          done
