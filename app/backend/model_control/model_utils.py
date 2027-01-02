@@ -709,11 +709,12 @@ async def stream_response_from_external_api(url: str, json_data: dict, auth_toke
                                     tracker.record_content_token()
                                     logger.debug(f"Recorded token: count={tracker.num_tokens}, TTFT={tracker.get_ttft():.4f}s, TPOT={tracker.get_tpot():.4f}s")
 
-                            # Capture prompt_tokens from usage chunk
+                            # Capture prompt_tokens and completion_tokens from usage chunk
                             usage = chunk_dict.get("usage") or {}
                             prompt_tokens = usage.get("prompt_tokens", 0)
                             if prompt_tokens > 0:
                                 tracker.set_prompt_tokens(prompt_tokens)
+                            tracker.completion_tokens = usage.get("completion_tokens") or tracker.completion_tokens
                         except json.JSONDecodeError as e:
                             logger.warning(f"Failed to parse SSE data JSON: {e}, data: {new_chunk[:100]}")
 

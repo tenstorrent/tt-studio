@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+// SPDX-FileCopyrightText: © 2027 Tenstorrent AI ULC
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 import type React from "react";
 import type {
@@ -350,6 +350,7 @@ export const runInference = async (
     let rafScheduled = false;
     let finishReason: string | null = null;
     let sseEventCount = 0;
+    let tokenChunkCount = 0;
 
     // Agent-specific tracking
     const agentSources: SourceLink[] = [];
@@ -477,6 +478,7 @@ export const runInference = async (
           const content = rawContent
             .replace(/[[<|]*python_tag[\]>|]*/gi, "")
             .replace(/\{\s*"name"\s*:\s*"[^"]*(?:tavily|search)[^"]*"\s*,\s*"(?:parameters|arguments)"\s*:\s*\{[^}]*\}\s*\}/gi, "");
+          if (reasoning || content) tokenChunkCount++;
           if (content) {
             if (thinkingText && !thinkingDone) {
               thinkingDone = true;
@@ -587,7 +589,8 @@ export const runInference = async (
     };
 
     // Client-side TPS fallback (when backend doesn't report tpot)
-    if (!inferenceStats?.tps && t.firstToken != null) {
+    // Skipped for a single chunk: there is no time between chunks to divide by.
+    if (!inferenceStats?.tps && t.firstToken != null && tokenChunkCount > 1) {
       const lastTimestamp = metricsTracker.getTokenTimestamps().at(-1);
       if (lastTimestamp && lastTimestamp.count > 0) {
         const genSeconds = (t.end - t.firstToken) / 1000;
