@@ -1,0 +1,134 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: © 2027 Tenstorrent AI ULC
+
+name: Dev-mode CI
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [dev, staging, main]
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-mode-smoke-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke-test:
+    name: Smoke Test
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: tt-studio-smoke
+      COMPOSE_FILE: app/docker-compose.yml:app/docker-compose.dev-mode.yml
+      COMPOSE_PROFILES: docker-control
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Prepare dev-mode environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/storage/chroma" logs/model_run_logs \
+            .artifacts/refs .artifacts/tt-inference-server/workflow_logs
+
+          # Keep per-run credentials outside the checkout and Docker build contexts.
+          umask 077
+          cat > "$RUNNER_TEMP/smoke.env" <<ENV
+          TT_STUDIO_ROOT=$GITHUB_WORKSPACE
+          HOST_PERSISTENT_STORAGE_VOLUME=$RUNNER_TEMP/storage
+          INTERNAL_PERSISTENT_STORAGE_VOLUME=/tt_studio_persistent_volume
+          BACKEND_API_HOSTNAME=tt-studio-backend-api
+          TT_STUDIO_UID=$(id -u)
+          TT_STUDIO_GID=$(id -g)
+          VITE_ENABLE_DEPLOYED=false
+          JWT_SECRET=$(openssl rand -hex 32)
+          DOCKER_CONTROL_JWT_SECRET=$(openssl rand -hex 32)
+          LITELLM_MASTER_KEY=sk-$(openssl rand -hex 32)
+          LITELLM_UPSTREAM_KEY=sk-$(openssl rand -hex 32)
+          ENV
+          while IFS='=' read -r key value; do
+            case "$key" in
+              JWT_SECRET|DOCKER_CONTROL_JWT_SECRET|LITELLM_MASTER_KEY|LITELLM_UPSTREAM_KEY)
+                echo "::add-mask::$value" ;;
+            esac
+          done < "$RUNNER_TEMP/smoke.env"
+          echo "COMPOSE_ENV_FILES=$RUNNER_TEMP/smoke.env" >> "$GITHUB_ENV"
+
+          # The base Compose file expects this network to exist before startup.
+          network_id=$(docker network create tt_studio_network)
+          echo "SMOKE_NETWORK_ID=$network_id" >> "$GITHUB_ENV"
+
+      - name: Build and start the dev-mode stack
+        run: docker compose up --detach --build
+
+      - name: Verify backend and Chroma health
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          http_status() {
+            curl --silent --max-time 5 --output /dev/null --write-out '%{http_code}' "$1"
+          }
+
+          deadline=$((SECONDS + 300))
+          while true; do
+            backend=$(http_status http://127.0.0.1:8000/up/) || backend=unreachable
+            chroma=$(http_status http://127.0.0.1:8111/api/v1/heartbeat) || chroma=unreachable
+            echo "Backend HTTP $backend, Chroma HTTP $chroma"
+            if [[ "$backend" == 200 && "$chroma" == 200 ]]; then
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "::error::Timed out waiting for both health endpoints to return HTTP 200"
+              exit 1
+            fi
+            sleep 5
+          done
+
+      - name: Show container status, health history and logs
+        if: failure()
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -uo pipefail
+          if [[ ! -f "$RUNNER_TEMP/smoke.env" ]]; then
+            echo "Environment setup failed before Compose could start."
+            exit 0
+          fi
+
+          docker compose ps --all || echo "Container status unavailable."
+          services=(tt_studio_backend tt_studio_chroma tt_studio_docker_control)
+          for service in "${services[@]}"; do
+            id=$(docker compose ps --all --quiet "$service") || continue
+            if [[ -z "$id" ]]; then
+              echo "$service was not created."
+              continue
+            fi
+            echo "Recent health checks for $service"
+            docker inspect --format '{{with .State.Health}}{{.Status}}{{range .Log}}{{println}}{{.End}} exit={{.ExitCode}} {{.Output}}{{end}}{{else}}No health history{{end}}' \
+              "$id" || echo "Health history unavailable for $service."
+          done
+          docker compose logs --no-color --tail 100 "${services[@]}" || echo "Service logs unavailable."
+
+      - name: Clean up the dev-mode stack
+        if: always()
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          if [[ -n "${SMOKE_NETWORK_ID:-}" ]]; then
+            docker compose down --volumes --remove-orphans || status=1
+            # Compose leaves external networks in place. Remove only the one we created.
+            docker network rm "$SMOKE_NETWORK_ID" || status=1
+          fi
+          rm -f "${RUNNER_TEMP:?}/smoke.env" || status=1
+          # Containers can leave root-owned files in the bind-mounted storage.
+          sudo rm -rf "${RUNNER_TEMP:?}/storage" || status=1
+          exit "$status"
