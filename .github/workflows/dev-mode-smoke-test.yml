@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     env:
+      COMPOSE_PROJECT_NAME: tt-studio-smoke
       COMPOSE_FILE: app/docker-compose.yml:app/docker-compose.dev-mode.yml
       COMPOSE_PROFILES: docker-control
     steps:
@@ -51,10 +52,17 @@ jobs:
           LITELLM_MASTER_KEY=sk-$(openssl rand -hex 32)
           LITELLM_UPSTREAM_KEY=sk-$(openssl rand -hex 32)
           ENV
+          while IFS='=' read -r key value; do
+            case "$key" in
+              JWT_SECRET|DOCKER_CONTROL_JWT_SECRET|LITELLM_MASTER_KEY|LITELLM_UPSTREAM_KEY)
+                echo "::add-mask::$value" ;;
+            esac
+          done < "$RUNNER_TEMP/smoke.env"
           echo "COMPOSE_ENV_FILES=$RUNNER_TEMP/smoke.env" >> "$GITHUB_ENV"
 
           # The base Compose file expects this network to exist before startup.
-          docker network create tt_studio_network
+          network_id=$(docker network create tt_studio_network)
+          echo "SMOKE_NETWORK_ID=$network_id" >> "$GITHUB_ENV"
 
       - name: Build and start the dev-mode stack
         run: docker compose up --detach --build
@@ -82,3 +90,45 @@ jobs:
             fi
             sleep 5
           done
+
+      - name: Show container status, health history and logs
+        if: failure()
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -uo pipefail
+          if [[ ! -f "$RUNNER_TEMP/smoke.env" ]]; then
+            echo "Environment setup failed before Compose could start."
+            exit 0
+          fi
+
+          docker compose ps --all || echo "Container status unavailable."
+          services=(tt_studio_backend tt_studio_chroma tt_studio_docker_control)
+          for service in "${services[@]}"; do
+            id=$(docker compose ps --all --quiet "$service") || continue
+            if [[ -z "$id" ]]; then
+              echo "$service was not created."
+              continue
+            fi
+            echo "Recent health checks for $service"
+            docker inspect --format '{{with .State.Health}}{{.Status}}{{range .Log}}{{println}}{{.End}} exit={{.ExitCode}} {{.Output}}{{end}}{{else}}No health history{{end}}' \
+              "$id" || echo "Health history unavailable for $service."
+          done
+          docker compose logs --no-color --tail 100 "${services[@]}" || echo "Service logs unavailable."
+
+      - name: Clean up the dev-mode stack
+        if: always()
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          if [[ -n "${SMOKE_NETWORK_ID:-}" ]]; then
+            docker compose down --volumes --remove-orphans || status=1
+            # Compose leaves external networks in place. Remove only the one we created.
+            docker network rm "$SMOKE_NETWORK_ID" || status=1
+          fi
+          rm -f "${RUNNER_TEMP:?}/smoke.env" || status=1
+          # Containers can leave root-owned files in the bind-mounted storage.
+          sudo rm -rf "${RUNNER_TEMP:?}/storage" || status=1
+          exit "$status"
